@@ -1,0 +1,394 @@
+export type GameMode = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
+
+export type CharacterGender = 'man' | 'woman';
+
+export type DressCodeId = 'tactical' | 'urban' | 'ranger' | 'formal';
+
+export type WeaponId = 'pistol' | 'rifle' | 'shotgun' | 'sniper';
+
+export type MissionPhase = 'investigate' | 'shadow' | 'ambush' | 'cleared';
+
+export interface DressCodeSpec {
+  id: DressCodeId;
+  label: string;
+  description: string;
+  swatch: string;
+  jacketColor: number;
+  shirtColor: number;
+  pantsColor: number;
+  bootsColor: number;
+  accentColor: number;
+  vestColor?: number;
+  jacketRoughness: number;
+  pantsRoughness: number;
+  hasVest: boolean;
+  hasCoatTail: boolean;
+  hasPack: boolean;
+  hasScarf: boolean;
+}
+
+export const DRESS_CODES: Record<DressCodeId, DressCodeSpec> = {
+  tactical: {
+    id: 'tactical',
+    label: 'Tactical',
+    description: 'Armored vest & combat fatigues',
+    swatch: '#3a4650',
+    jacketColor: 0x2a333b,
+    shirtColor: 0x1b2126,
+    pantsColor: 0x232b32,
+    bootsColor: 0x121416,
+    accentColor: 0x8b6f4e,
+    vestColor: 0x1c2125,
+    jacketRoughness: 0.78,
+    pantsRoughness: 0.85,
+    hasVest: true,
+    hasCoatTail: false,
+    hasPack: true,
+    hasScarf: false,
+  },
+  urban: {
+    id: 'urban',
+    label: 'Urban Shadow',
+    description: 'Leather trench & street denim',
+    swatch: '#3f2e25',
+    jacketColor: 0x241d1a,
+    shirtColor: 0x3b4248,
+    pantsColor: 0x1e2c3d,
+    bootsColor: 0x161414,
+    accentColor: 0x8c3a2b,
+    jacketRoughness: 0.42,
+    pantsRoughness: 0.9,
+    hasVest: false,
+    hasCoatTail: true,
+    hasPack: false,
+    hasScarf: true,
+  },
+  ranger: {
+    id: 'ranger',
+    label: 'Forest Ranger',
+    description: 'Olive parka & trail harness',
+    swatch: '#46543a',
+    jacketColor: 0x3c4a32,
+    shirtColor: 0x625641,
+    pantsColor: 0x4b4333,
+    bootsColor: 0x2a1f18,
+    accentColor: 0xc28a3d,
+    vestColor: 0x4a3d2b,
+    jacketRoughness: 0.86,
+    pantsRoughness: 0.9,
+    hasVest: true,
+    hasCoatTail: false,
+    hasPack: true,
+    hasScarf: false,
+  },
+  formal: {
+    id: 'formal',
+    label: 'Night Formal',
+    description: 'Tailored dark suit & overcoat',
+    swatch: '#232833',
+    jacketColor: 0x181c24,
+    shirtColor: 0xcfd6dc,
+    pantsColor: 0x14171f,
+    bootsColor: 0x0c0e11,
+    accentColor: 0x992626,
+    jacketRoughness: 0.62,
+    pantsRoughness: 0.66,
+    hasVest: false,
+    hasCoatTail: true,
+    hasPack: false,
+    hasScarf: false,
+  },
+};
+
+export const DRESS_CODE_LIST: DressCodeSpec[] = [
+  DRESS_CODES.tactical,
+  DRESS_CODES.urban,
+  DRESS_CODES.ranger,
+  DRESS_CODES.formal,
+];
+
+export interface WeaponSpec {
+  id: WeaponId;
+  slot: number;
+  label: string;
+  shortLabel: string;
+  damage: number;
+  headshotMult: number;
+  fireRate: number; // shots per second
+  reloadTime: number; // seconds
+  magSize: number;
+  maxReserve: number;
+  pellets: number;
+  spreadHip: number; // radians
+  spreadAds: number; // radians
+  range: number;
+  recoilKick: number;
+  adsFov: number;
+  noiseRadius: number;
+  isAuto: boolean;
+  hasScope: boolean;
+  muzzleLength: number;
+  moveSpeedMult: number;
+}
+
+export const WEAPONS: Record<WeaponId, WeaponSpec> = {
+  pistol: {
+    id: 'pistol',
+    slot: 1,
+    label: '9mm Tactical',
+    shortLabel: '9MM',
+    damage: 28,
+    headshotMult: 2.2,
+    fireRate: 4.5,
+    reloadTime: 1.15,
+    magSize: 15,
+    maxReserve: 90,
+    pellets: 1,
+    spreadHip: 0.014,
+    spreadAds: 0.004,
+    range: 85,
+    recoilKick: 0.018,
+    adsFov: 52,
+    noiseRadius: 20, // Suppressed sidearm
+    isAuto: false,
+    hasScope: false,
+    muzzleLength: 0.34,
+    moveSpeedMult: 1.0,
+  },
+  rifle: {
+    id: 'rifle',
+    slot: 2,
+    label: 'M4A1 Carbine',
+    shortLabel: 'M4A1',
+    damage: 24,
+    headshotMult: 2.0,
+    fireRate: 9.2,
+    reloadTime: 1.75,
+    magSize: 30,
+    maxReserve: 120,
+    pellets: 1,
+    spreadHip: 0.028,
+    spreadAds: 0.007,
+    range: 125,
+    recoilKick: 0.022,
+    adsFov: 44,
+    noiseRadius: 68,
+    isAuto: true,
+    hasScope: false,
+    muzzleLength: 0.72,
+    moveSpeedMult: 0.94,
+  },
+  shotgun: {
+    id: 'shotgun',
+    slot: 3,
+    label: 'M870 Breach',
+    shortLabel: 'M870',
+    damage: 16,
+    headshotMult: 1.65,
+    fireRate: 1.35,
+    reloadTime: 2.1,
+    magSize: 8,
+    maxReserve: 32,
+    pellets: 6,
+    spreadHip: 0.075,
+    spreadAds: 0.045,
+    range: 36,
+    recoilKick: 0.065,
+    adsFov: 54,
+    noiseRadius: 82,
+    isAuto: false,
+    hasScope: false,
+    muzzleLength: 0.74,
+    moveSpeedMult: 0.92,
+  },
+  sniper: {
+    id: 'sniper',
+    slot: 4,
+    label: 'M24 Marksman',
+    shortLabel: 'M24',
+    damage: 98,
+    headshotMult: 2.6,
+    fireRate: 0.82,
+    reloadTime: 2.3,
+    magSize: 5,
+    maxReserve: 25,
+    pellets: 1,
+    spreadHip: 0.045,
+    spreadAds: 0.0008,
+    range: 240,
+    recoilKick: 0.085,
+    adsFov: 20,
+    noiseRadius: 110,
+    isAuto: false,
+    hasScope: true,
+    muzzleLength: 0.96,
+    moveSpeedMult: 0.86,
+  },
+};
+
+export const WEAPON_ORDER: WeaponId[] = ['pistol', 'rifle', 'shotgun', 'sniper'];
+
+export interface MinimapEntity {
+  x: number;
+  z: number;
+  kind: 'enemy' | 'supplier' | 'civilian' | 'animal' | 'loot' | 'objective';
+  alert?: boolean;
+}
+
+export interface HudSnapshot {
+  mode: GameMode;
+  health: number;
+  maxHealth: number;
+  armor: number;
+  stamina: number;
+  weapon: WeaponId;
+  ammoInMag: Record<WeaponId, number>;
+  ammoReserve: Record<WeaponId, number>;
+  reloading: boolean;
+  reloadProgress: number;
+  isAds: boolean;
+  isCrouching: boolean;
+  isSprinting: boolean;
+  phase: MissionPhase;
+  objectiveLabel: string;
+  objectiveDistance: number;
+  objectiveBearing: number; // radians relative to camera forward (-PI..PI)
+  enemiesAlive: number;
+  enemiesTotal: number;
+  kills: number;
+  headshots: number;
+  score: number;
+  intelCollected: number;
+  suspicion: number; // 0..1 when shadowing supplier
+  supplierSpotted: boolean;
+  supplierDistance: number;
+  zoneName: string;
+  promptText: string | null;
+  damageFlash: number; // 0..1
+  hitMarker: number; // 0..1
+  hitMarkerKill: boolean;
+  crosshairSpread: number; // px offset
+  muted: boolean;
+  gender: CharacterGender;
+  dressCode: DressCodeId;
+  bestScore: number;
+  bestTime: number | null;
+  elapsedTime: number;
+  stealthBonus: boolean;
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  minimapEntities: MinimapEntity[];
+  bannerText: string | null;
+  cameraMode: 'fpp' | 'tpp';
+  timeOfDay: 'day' | 'twilight' | 'night';
+}
+
+export interface HeroAppearance {
+  gender: CharacterGender;
+  dressCode: DressCodeId;
+}
+
+export interface ControlsInput {
+  moveX: number; // -1..1 (right)
+  moveY: number; // -1..1 (forward positive)
+  sprint: boolean;
+  crouch: boolean;
+  ads: boolean;
+  firing: boolean;
+}
+
+export interface PersistentRecords {
+  bestScore: number;
+  bestKills: number;
+  bestTime: number | null;
+}
+
+export const STORAGE_KEY = 'hidden_underworld_records_v1';
+
+export function loadRecords(): PersistentRecords {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return { bestScore: 0, bestKills: 0, bestTime: null };
+    const parsed = JSON.parse(raw) as Partial<PersistentRecords>;
+    return {
+      bestScore: typeof parsed.bestScore === 'number' ? parsed.bestScore : 0,
+      bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
+      bestTime: typeof parsed.bestTime === 'number' ? parsed.bestTime : null,
+    };
+  } catch {
+    return { bestScore: 0, bestKills: 0, bestTime: null };
+  }
+}
+
+export function saveRecords(rec: PersistentRecords): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(rec));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export type ModCategory = 'map' | 'character' | 'graphics' | 'gameplay';
+
+export interface ModFileRecord {
+  id: string;
+  name: string;
+  category: ModCategory;
+  code: string;
+  enabled: boolean;
+  description: string;
+  updatedAt: number;
+  teleportTarget?: { x: number; z: number; label: string };
+}
+
+export interface ModRuntimeStatus {
+  id: string;
+  status: 'active' | 'disabled' | 'error';
+  error?: string;
+  logs: string[];
+  colliderCount: number;
+  meshCount: number;
+}
+
+export interface CustomModelRecord {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  scale: number;
+  yOffset: number;
+  yawOffsetDeg: number;
+  uploadedAt: number;
+  target: 'hero';
+}
+
+export interface GraphicsOverrides {
+  exposure: number;
+  fogDensity: number;
+  sunIntensity: number;
+  hemiIntensity: number;
+  bloomStrength: number;
+  grainStrength: number;
+  vignetteStrength: number;
+  fogColor: string;
+}
+
+export const DEFAULT_GRAPHICS_OVERRIDES: GraphicsOverrides = {
+  exposure: 1.05,
+  fogDensity: 0.0078,
+  sunIntensity: 1.45,
+  hemiIntensity: 0.95,
+  bloomStrength: 0.34,
+  grainStrength: 0.022,
+  vignetteStrength: 0.34,
+  fogColor: '#1a2430',
+};
+
+export interface CoreModuleInfo {
+  path: string;
+  category: ModCategory | 'core';
+  role: string;
+  status: 'running';
+  protected: true;
+}
+

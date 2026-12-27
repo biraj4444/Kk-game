@@ -1,0 +1,10 @@
+{
+  "name": "Hidden Underworld",
+  "short_name": "Underworld",
+  "description": "3D open-world survival stealth shooter built for horizontal landscape play.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#090d11",
+  "theme_color": "#090d11"
+}
