@@ -473,6 +473,7 @@ export function buildWorld(
     const doorLeaves: EnterableBuilding['doorLeaves'] = [];
     const doorFrameMat = new THREE.MeshStandardMaterial({ color: 0x1d2024, roughness: 0.65, metalness: 0.3 });
     const doorLeafMat = new THREE.MeshStandardMaterial({ color: 0x4b3523, roughness: 0.72 });
+    const pilasterMat = new THREE.MeshStandardMaterial({ color: 0x202429, roughness: 0.72, metalness: 0.35 });
 
     // Helper builds one wall split by any doors on that side
     const buildWallSide = (side: 'w' | 'e' | 'n' | 's') => {
@@ -605,7 +606,6 @@ export function buildWorld(
     buildWallSide('e');
 
     // Architectural corner pilasters & exterior rain downspouts
-    const pilasterMat = new THREE.MeshStandardMaterial({ color: 0x202429, roughness: 0.72, metalness: 0.35 });
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const pil = new THREE.Mesh(new THREE.BoxGeometry(0.46, opts.h + 0.12, 0.46), pilasterMat);
