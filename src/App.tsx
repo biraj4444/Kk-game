@@ -98,6 +98,17 @@ const INITIAL_HUD: HudSnapshot = {
   bannerText: null,
   cameraMode: 'fpp',
   timeOfDay: 'twilight',
+  level: 1,
+  coins: 0,
+  levelRewardCoins: 0,
+  medkits: 2,
+  grenades: 3,
+  boxesCollected: 0,
+  boxesTotal: 3,
+  inVehicle: false,
+  vehicleSpeedKmh: 0,
+  vehicleName: null,
+  isUnderground: false,
 };
 
 /**
@@ -132,6 +143,9 @@ function GameView({
 }) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<UnderworldEngine | null>(null);
+  const [bootState, setBootState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [bootAttempt, setBootAttempt] = useState(0);
   const [hud, setHud] = useState<HudSnapshot>({
     ...INITIAL_HUD,
     gender,
@@ -140,29 +154,60 @@ function GameView({
     timeOfDay: worldMood.timeOfDay,
   });
   const [minimapRects, setMinimapRects] = useState<
-    { x: number; z: number; w: number; d: number; kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' }[]
+    { x: number; z: number; w: number; d: number; kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' | 'underground' }[]
   >([]);
 
   useEffect(() => {
     const el = mountRef.current;
     if (!el) return;
-    const engine = new UnderworldEngine(el, (snap) => setHud(snap));
-    engineRef.current = engine;
-    engine.setAppearance(gender, dressCode);
-    engine.applyMotionSettings(motionSettings);
-    engine.applyWorldMood(worldMood);
-    engine.applyBalanceSettings(balanceSettings);
-    engine.syncSceneObjects(sceneObjects);
-    engine.setMinimapRectsListener((rects) => setMinimapRects(rects));
-    setMinimapRects(engine.getMinimapRects());
-    engine.startGame();
+    let cancelled = false;
+    let engine: UnderworldEngine | null = null;
+    setBootState('loading');
+    setBootError(null);
+
+    // Paint the loading screen first before compiling textures/world so Start Game responds immediately
+    const raf = requestAnimationFrame(() => {
+      if (cancelled) return;
+      try {
+        engine = new UnderworldEngine(el, (snap) => setHud(snap));
+        engineRef.current = engine;
+        engine.setAppearance(gender, dressCode);
+        engine.applyMotionSettings(motionSettings);
+        engine.applyWorldMood(worldMood);
+        engine.applyBalanceSettings(balanceSettings);
+        engine.syncSceneObjects(sceneObjects);
+        engine.setMinimapRectsListener((rects) => setMinimapRects(rects));
+        setMinimapRects(engine.getMinimapRects());
+        engine.startGame();
+        setBootState('ready');
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to start the 3D WebGL engine.';
+        setBootError(msg);
+        setBootState('error');
+        try {
+          engine?.dispose();
+        } catch {
+          // ignore cleanup failure
+        }
+        engineRef.current = null;
+      }
+    });
+
     return () => {
-      engine.dispose();
+      cancelled = true;
+      cancelAnimationFrame(raf);
+      if (engine) {
+        try {
+          engine.dispose();
+        } catch {
+          // ignore cleanup failure
+        }
+      }
       engineRef.current = null;
     };
-    // Mount once per Game session — live changes update via dedicated callbacks below
+    // Mount once per Game session (or retry) — live changes update via dedicated callbacks below
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [bootAttempt]);
 
   const handleToggleCamera = () => {
     const next = engineRef.current?.toggleCameraMode();
@@ -179,12 +224,51 @@ function GameView({
   };
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-[#090d11]">
+    <div className="relative h-[100dvh] w-full overflow-hidden bg-[#090d11]">
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      <LandscapeGuard />
+      <LandscapeGuard allowBypass={false} />
 
-      {hud.mode === 'playing' && (
+      {bootState === 'loading' && (
+        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#090d11] px-6 text-center text-slate-100">
+          <div className="h-9 w-9 animate-spin rounded-full border-2 border-amber-400/25 border-t-amber-400" />
+          <p className="mt-4 font-display text-2xl font-bold tracking-wider text-white">
+            Loading World &amp; Vehicles
+          </p>
+          <p className="mt-1 text-xs text-slate-400">
+            Building city streets, forest trails, and Sub-Level 04 bunker...
+          </p>
+        </div>
+      )}
+
+      {bootState === 'error' && (
+        <div className="fixed inset-0 z-40 flex flex-col items-center justify-center bg-[#090d11] px-6 text-center text-slate-100">
+          <h2 className="font-display text-3xl font-bold tracking-wide text-amber-300">
+            Game Could Not Start
+          </h2>
+          <p className="mt-2 max-w-md text-sm text-slate-300">
+            {bootError ?? 'Your browser or device failed to initialize the 3D WebGL view.'}
+          </p>
+          <div className="mt-6 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setBootAttempt((a) => a + 1)}
+              className="rounded-xl bg-[#e28d34] px-6 py-2.5 font-display text-lg font-bold tracking-wider text-[#0c1014] hover:bg-[#f0a04a]"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={onExitToHome}
+              className="rounded-xl border border-white/20 px-5 py-2.5 text-sm font-semibold text-slate-200 hover:border-white/40"
+            >
+              Back to Home
+            </button>
+          </div>
+        </div>
+      )}
+
+      {bootState === 'ready' && hud.mode === 'playing' && (
         <GameHud
           hud={hud}
           minimapRects={minimapRects}
@@ -202,23 +286,33 @@ function GameView({
           onToggleMute={() => engineRef.current?.toggleMute()}
           onToggleCameraMode={handleToggleCamera}
           onCycleTimeOfDay={handleCycleTime}
+          onUseMedkit={() => engineRef.current?.useMedkit()}
+          onThrowGrenade={() => engineRef.current?.throwGrenade()}
+          onVehicleGas={(a) => engineRef.current?.setVehicleThrottle(a)}
+          onVehicleBrake={(a) => engineRef.current?.setVehicleBrake(a)}
+          onVehicleHandbrake={(a) => engineRef.current?.setVehicleHandbrake(a)}
+          onVehicleHorn={() => engineRef.current?.triggerHorn()}
+          onExitVehicle={() => engineRef.current?.exitVehicle()}
         />
       )}
 
-      <ModalOverlays
-        hud={hud}
-        onResume={() => engineRef.current?.togglePause()}
-        onRestart={() => engineRef.current?.restartGame()}
-        onExitToHome={onExitToHome}
-        onGenderChange={(g) => {
-          onGenderChange(g);
-          engineRef.current?.setAppearance(g, dressCode);
-        }}
-        onDressChange={(d) => {
-          onDressChange(d);
-          engineRef.current?.setAppearance(gender, d);
-        }}
-      />
+      {bootState === 'ready' && (
+        <ModalOverlays
+          hud={hud}
+          onResume={() => engineRef.current?.togglePause()}
+          onRestart={() => engineRef.current?.restartGame()}
+          onNextLevel={() => engineRef.current?.nextLevel()}
+          onExitToHome={onExitToHome}
+          onGenderChange={(g) => {
+            onGenderChange(g);
+            engineRef.current?.setAppearance(g, dressCode);
+          }}
+          onDressChange={(d) => {
+            onDressChange(d);
+            engineRef.current?.setAppearance(gender, d);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -354,7 +448,7 @@ export default function App() {
 
   if (page === 'exited') {
     return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#070b10] px-6 text-center text-slate-100">
+      <div className="flex h-[100dvh] w-full flex-col items-center justify-center bg-[#070b10] px-6 text-center text-slate-100">
         <h1 className="font-display text-4xl font-bold tracking-wide text-white">Session Ended</h1>
         <p className="mt-2 max-w-sm text-sm text-slate-400">
           Your custom models, extensions, settings, and progress are safely saved locally. You can close this tab or launch again anytime.
@@ -372,7 +466,9 @@ export default function App() {
 
   if (page === 'home') {
     return (
-      <HomePage
+      <>
+        <LandscapeGuard allowBypass={false} />
+        <HomePage
         gender={gender}
         dressCode={dressCode}
         activeCustomHero={activeCustomHero}
@@ -397,6 +493,7 @@ export default function App() {
         onOpenAdmin={() => setPage('admin')}
         onExit={() => setPage('exited')}
       />
+      </>
     );
   }
 

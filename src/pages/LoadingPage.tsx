@@ -21,8 +21,19 @@ export const LoadingPage: React.FC<LoadingPageProps> = ({ onComplete }) => {
     const start = performance.now();
     const duration = 1650;
     let frame = 0;
+    let done = false;
+    let finishTimer = 0;
+
+    const finish = () => {
+      if (done) return;
+      done = true;
+      cancelAnimationFrame(frame);
+      window.clearTimeout(finishTimer);
+      onComplete();
+    };
 
     const tick = () => {
+      if (done) return;
       const elapsed = performance.now() - start;
       const pct = Math.min(100, (elapsed / duration) * 100);
       setProgress(pct);
@@ -30,11 +41,17 @@ export const LoadingPage: React.FC<LoadingPageProps> = ({ onComplete }) => {
       if (pct < 100) {
         frame = requestAnimationFrame(tick);
       } else {
-        window.setTimeout(onComplete, 220);
+        finishTimer = window.setTimeout(finish, 180);
       }
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const safetyTimer = window.setTimeout(finish, 2600);
+    return () => {
+      done = true;
+      cancelAnimationFrame(frame);
+      window.clearTimeout(finishTimer);
+      window.clearTimeout(safetyTimer);
+    };
   }, [onComplete]);
 
   return (

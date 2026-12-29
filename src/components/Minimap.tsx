@@ -6,7 +6,7 @@ interface MinimapRect {
   z: number;
   w: number;
   d: number;
-  kind: 'road' | 'building' | 'water' | 'trail' | 'enterable';
+  kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' | 'underground';
 }
 
 interface MinimapProps {
@@ -61,7 +61,17 @@ export const Minimap: React.FC<MinimapProps> = ({
       else if (r.kind === 'trail') ctx.fillStyle = '#4f3e2b';
       else if (r.kind === 'road') ctx.fillStyle = '#31373e';
       else if (r.kind === 'enterable') ctx.fillStyle = '#735a3c';
-      else ctx.fillStyle = '#434b54';
+      else if (r.kind === 'underground') {
+        ctx.fillStyle = 'rgba(20, 34, 48, 0.92)';
+        ctx.fillRect(rx, rz, Math.max(2, rw), Math.max(2, rd));
+        ctx.save();
+        ctx.strokeStyle = 'rgba(234, 179, 8, 0.65)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 2]);
+        ctx.strokeRect(rx, rz, Math.max(2, rw), Math.max(2, rd));
+        ctx.restore();
+        continue;
+      } else ctx.fillStyle = '#434b54';
       ctx.fillRect(rx, rz, Math.max(2, rw), Math.max(2, rd));
     }
 
@@ -77,6 +87,25 @@ export const Minimap: React.FC<MinimapProps> = ({
       } else if (e.kind === 'enemy') {
         ctx.fillStyle = e.alert ? '#f04438' : '#d16a5e';
         ctx.arc(ex, ez, 3.0, 0, Math.PI * 2);
+      } else if (e.kind === 'box') {
+        ctx.fillStyle = '#fbbf24';
+        ctx.moveTo(ex, ez - 4.4);
+        ctx.lineTo(ex + 4.4, ez);
+        ctx.lineTo(ex, ez + 4.4);
+        ctx.lineTo(ex - 4.4, ez);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#0c1014';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        continue;
+      } else if (e.kind === 'vehicle') {
+        ctx.fillStyle = '#38bdf8';
+        ctx.fillRect(ex - 3.6, ez - 2.3, 7.2, 4.6);
+        ctx.strokeStyle = '#08121a';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(ex - 3.6, ez - 2.3, 7.2, 4.6);
+        continue;
       } else if (e.kind === 'loot') {
         ctx.fillStyle = '#49b879';
         ctx.rect(ex - 2.2, ez - 2.2, 4.4, 4.4);

@@ -58,7 +58,7 @@ export const HomePage: React.FC<HomePageProps> = ({
   onExit,
 }) => {
   return (
-    <div className="relative flex min-h-screen w-screen flex-col justify-between overflow-x-hidden bg-[#090e14] text-slate-100">
+    <div className="studio-interactive relative flex h-[100dvh] w-full flex-col justify-between overflow-x-hidden overflow-y-auto bg-[#090e14] text-slate-100">
       {/* Dramatic subtle neo-noir backdrop gradient */}
       <div
         className="pointer-events-none fixed inset-0"

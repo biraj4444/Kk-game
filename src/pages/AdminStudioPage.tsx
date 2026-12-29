@@ -18,6 +18,7 @@ import {
   Save,
   Search,
   Settings2,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Trash2,
@@ -50,6 +51,18 @@ import {
   SceneObjectRecord,
 } from '../game/sceneObjects';
 import {
+  checkStoragePermission,
+  deleteDeviceFile,
+  DeviceWorkspaceFile,
+  getLocalEditsBundle,
+  getLocalEditsCount,
+  listDeviceFiles,
+  readDeviceFile,
+  requestStoragePermission,
+  resetDeviceFile,
+  writeDeviceFile,
+} from '../game/studioDeviceStore';
+import {
   CharacterGender,
   CustomModelRecord,
   DEFAULT_GRAPHICS_OVERRIDES,
@@ -61,14 +74,7 @@ import {
 
 type StudioSection = 'files' | 'extensions' | 'builder' | 'motion';
 
-interface WorkspaceFile {
-  path: string;
-  name: string;
-  folder: string;
-  size: number;
-  ext: string;
-  protectedDelete: boolean;
-}
+type WorkspaceFile = DeviceWorkspaceFile;
 
 interface AdminStudioPageProps {
   gender: CharacterGender;
@@ -159,6 +165,10 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
 }) => {
   const [section, setSection] = useState<StudioSection>('files');
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
+  const [storageMode, setStorageMode] = useState<'server' | 'device'>('server');
+  const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
+  const [showPermissions, setShowPermissions] = useState(false);
+  const [localFolderLabel, setLocalFolderLabel] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [folderFilter, setFolderFilter] = useState<string>('all');
   const [showFileDrawer, setShowFileDrawer] = useState(false);
@@ -170,6 +180,7 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
   const [newFileName, setNewFileName] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
   const [loadingFile, setLoadingFile] = useState(false);
+  const importCodeInputRef = useRef<HTMLInputElement | null>(null);
 
   // Persisted editor screen settings
   const [editorSettings, setEditorSettings] = useState<StudioEditorSettings>(() => loadEditorSettings());
@@ -281,56 +292,94 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
   const loadTree = async () => {
     try {
       const res = await fetch('/api/studio/tree');
+      if (!res.ok) throw new Error('API unavailable');
+      const contentType = res.headers.get('content-type') ?? '';
+      if (!contentType.includes('application/json')) throw new Error('Not JSON');
       const data = (await res.json()) as { ok: boolean; files?: WorkspaceFile[]; error?: string };
-      if (data.ok && Array.isArray(data.files)) {
+      if (data.ok && Array.isArray(data.files) && data.files.length > 0) {
+        setStorageMode('server');
         setFiles(data.files);
-      } else {
-        setStatusMsg({ kind: 'err', text: data.error ?? 'Could not list workspace files.' });
+        return 'server' as const;
       }
+      throw new Error(data.error ?? 'Empty file list');
     } catch {
-      setStatusMsg({ kind: 'err', text: 'Studio file API unavailable — use Extensions or Scene Builder tabs.' });
+      const localList = await listDeviceFiles();
+      setStorageMode('device');
+      setFiles(localList);
+      return 'device' as const;
     }
   };
 
-  const openFile = async (relPath: string) => {
+  const openFile = async (relPath: string, forceMode?: 'server' | 'device') => {
     setLoadingFile(true);
+    const activeMode = forceMode ?? storageMode;
     try {
-      const res = await fetch(`/api/studio/file?path=${encodeURIComponent(relPath)}`);
-      const data = (await res.json()) as { ok: boolean; content?: string; error?: string };
-      if (data.ok && typeof data.content === 'string') {
+      if (activeMode === 'server') {
+        const res = await fetch(`/api/studio/file?path=${encodeURIComponent(relPath)}`);
+        if (!res.ok) throw new Error('Read failed');
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!contentType.includes('application/json')) throw new Error('Not JSON');
+        const data = (await res.json()) as { ok: boolean; content?: string; error?: string };
+        if (data.ok && typeof data.content === 'string') {
+          setSelectedPath(relPath);
+          setEditorCode(data.content);
+          setSavedCode(data.content);
+          setDirty(false);
+          setCursorPos({ line: 1, col: 1 });
+          return;
+        }
+        throw new Error(data.error ?? 'Failed to read file.');
+      }
+      throw new Error('Use device fallback');
+    } catch {
+      const local = await readDeviceFile(relPath);
+      if (local.ok && typeof local.content === 'string') {
+        setStorageMode('device');
         setSelectedPath(relPath);
-        setEditorCode(data.content);
-        setSavedCode(data.content);
+        setEditorCode(local.content);
+        setSavedCode(local.content);
         setDirty(false);
         setCursorPos({ line: 1, col: 1 });
       } else {
-        setStatusMsg({ kind: 'err', text: data.error ?? 'Failed to read file.' });
+        setStatusMsg({ kind: 'err', text: local.error ?? 'Could not open file on this device.' });
       }
-    } catch {
-      setStatusMsg({ kind: 'err', text: 'Failed to read file from disk.' });
     } finally {
       setLoadingFile(false);
     }
   };
 
   const saveCurrentFile = async () => {
-    try {
-      const res = await fetch('/api/studio/file', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: selectedPath, content: editorCode }),
-      });
-      const data = (await res.json()) as { ok: boolean; error?: string; size?: number };
-      if (data.ok) {
-        setSavedCode(editorCode);
-        setDirty(false);
-        setStatusMsg({ kind: 'ok', text: `Saved ${selectedPath} (${data.size ?? 0} bytes).` });
-        void loadTree();
-      } else {
-        setStatusMsg({ kind: 'err', text: data.error ?? 'Write failed.' });
+    if (storageMode === 'server') {
+      try {
+        const res = await fetch('/api/studio/file', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: selectedPath, content: editorCode }),
+        });
+        const contentType = res.headers.get('content-type') ?? '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as { ok: boolean; error?: string; size?: number };
+          if (data.ok) {
+            setSavedCode(editorCode);
+            setDirty(false);
+            setStatusMsg({ kind: 'ok', text: `Saved ${selectedPath} (${data.size ?? 0} bytes).` });
+            void loadTree();
+            return;
+          }
+        }
+      } catch {
+        // fall through to device save
       }
-    } catch {
-      setStatusMsg({ kind: 'err', text: 'Could not write file (filesystem may be read-only).' });
+    }
+    const localRes = writeDeviceFile(selectedPath, editorCode);
+    if (localRes.ok) {
+      setStorageMode('device');
+      setSavedCode(editorCode);
+      setDirty(false);
+      setFiles(await listDeviceFiles());
+      setStatusMsg({ kind: 'ok', text: `Saved ${selectedPath} locally on device (${localRes.size} bytes).` });
+    } else {
+      setStatusMsg({ kind: 'err', text: localRes.error ?? 'Could not save file on device.' });
     }
   };
 
@@ -358,45 +407,148 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
     if (!clean) return;
     const targetPath = clean.startsWith('src/') ? clean : `src/game/custom/${clean}`;
     const template = `// Created in Underworld Admin Studio\nexport const moduleInfo = {\n  name: '${clean}',\n  createdAt: '${new Date().toISOString()}',\n};\n`;
-    try {
-      const res = await fetch('/api/studio/file', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: targetPath, content: template }),
-      });
-      const data = (await res.json()) as { ok: boolean; error?: string };
-      if (data.ok) {
-        setShowNewFile(false);
-        setNewFileName('');
-        await loadTree();
-        await openFile(targetPath);
-        setStatusMsg({ kind: 'ok', text: `Created ${targetPath}` });
-      } else {
-        setStatusMsg({ kind: 'err', text: data.error ?? 'Could not create file.' });
+    if (storageMode === 'server') {
+      try {
+        const res = await fetch('/api/studio/file', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: targetPath, content: template }),
+        });
+        const contentType = res.headers.get('content-type') ?? '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as { ok: boolean; error?: string };
+          if (data.ok) {
+            setShowNewFile(false);
+            setNewFileName('');
+            await loadTree();
+            await openFile(targetPath, 'server');
+            setStatusMsg({ kind: 'ok', text: `Created ${targetPath}` });
+            return;
+          }
+        }
+      } catch {
+        // fall through to device store
       }
-    } catch {
-      setStatusMsg({ kind: 'err', text: 'Failed to create file.' });
+    }
+    const localRes = writeDeviceFile(targetPath, template);
+    if (localRes.ok) {
+      setStorageMode('device');
+      setShowNewFile(false);
+      setNewFileName('');
+      setFiles(await listDeviceFiles());
+      await openFile(targetPath, 'device');
+      setStatusMsg({ kind: 'ok', text: `Created ${targetPath} locally on device.` });
+    } else {
+      setStatusMsg({ kind: 'err', text: localRes.error ?? 'Failed to create file.' });
     }
   };
 
   const deleteCurrentFile = async () => {
     const info = files.find((f) => f.path === selectedPath);
     if (!info || info.protectedDelete) return;
-    try {
-      const res = await fetch(`/api/studio/file?path=${encodeURIComponent(selectedPath)}`, { method: 'DELETE' });
-      const data = (await res.json()) as { ok: boolean; error?: string };
-      if (data.ok) {
-        setStatusMsg({ kind: 'ok', text: `Deleted ${selectedPath}` });
-        setEditorCode('');
-        setSavedCode('');
-        setDirty(false);
-        await loadTree();
-      } else {
-        setStatusMsg({ kind: 'err', text: data.error ?? 'Could not delete file.' });
+    if (storageMode === 'server') {
+      try {
+        const res = await fetch(`/api/studio/file?path=${encodeURIComponent(selectedPath)}`, { method: 'DELETE' });
+        const contentType = res.headers.get('content-type') ?? '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as { ok: boolean; error?: string };
+          if (data.ok) {
+            setStatusMsg({ kind: 'ok', text: `Deleted ${selectedPath}` });
+            setEditorCode('');
+            setSavedCode('');
+            setDirty(false);
+            await loadTree();
+            return;
+          }
+        }
+      } catch {
+        // fall through
       }
-    } catch {
-      setStatusMsg({ kind: 'err', text: 'Delete failed.' });
     }
+    const res = deleteDeviceFile(selectedPath);
+    if (res.ok) {
+      setStatusMsg({ kind: 'ok', text: `Removed ${selectedPath} from device view.` });
+      setEditorCode('');
+      setSavedCode('');
+      setDirty(false);
+      setFiles(await listDeviceFiles());
+    } else {
+      setStatusMsg({ kind: 'err', text: res.error ?? 'Delete failed.' });
+    }
+  };
+
+  const handleGrantStoragePermission = async () => {
+    const result = await requestStoragePermission();
+    setStoragePersisted(result.granted);
+    setStatusMsg({
+      kind: result.granted ? 'ok' : 'err',
+      text: result.granted
+        ? 'Persistent device storage permission granted — edits & 3D models are protected.'
+        : result.supported
+          ? 'Browser kept standard storage mode (you can still use Backup/Export anytime).'
+          : 'Persistent storage API not exposed on this WebView — localStorage & backups still work.',
+    });
+  };
+
+  const handleRequestFolderAccess = async () => {
+    const w = window as Window & { showDirectoryPicker?: () => Promise<{ name: string }> };
+    if (!w.showDirectoryPicker) {
+      importCodeInputRef.current?.click();
+      return;
+    }
+    try {
+      const dir = await w.showDirectoryPicker();
+      setLocalFolderLabel(dir.name);
+      setStatusMsg({ kind: 'ok', text: `Folder access granted for "${dir.name}". Use Import to load files.` });
+    } catch {
+      setStatusMsg({ kind: 'err', text: 'Folder permission cancelled or not permitted on this device.' });
+    }
+  };
+
+  const handleImportCodeFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (picked.length === 0) return;
+    let imported = 0;
+    let lastPath = '';
+    for (const file of picked) {
+      const text = await file.text();
+      const targetPath = `src/game/custom/${file.name}`;
+      const r = writeDeviceFile(targetPath, text);
+      if (r.ok) {
+        imported++;
+        lastPath = targetPath;
+      }
+    }
+    setStorageMode('device');
+    setFiles(await listDeviceFiles());
+    if (lastPath) {
+      await openFile(lastPath, 'device');
+    }
+    setStatusMsg({ kind: 'ok', text: `Imported ${imported} file(s) from device into src/game/custom/.` });
+  };
+
+  const handleResetDeviceFile = async () => {
+    const orig = await resetDeviceFile(selectedPath);
+    if (orig !== null) {
+      setEditorCode(orig);
+      setSavedCode(orig);
+      setDirty(false);
+      setFiles(await listDeviceFiles());
+      setStatusMsg({ kind: 'ok', text: `Restored original snapshot of ${selectedPath}.` });
+    }
+  };
+
+  const exportLocalEditsJson = () => {
+    const edits = getLocalEditsBundle();
+    const blob = new Blob([JSON.stringify({ app: 'Hidden Underworld', edits }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `underworld-code-edits-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusMsg({ kind: 'ok', text: `Exported ${Object.keys(edits).length} locally edited file(s).` });
   };
 
   const downloadFileCopy = () => {
@@ -534,8 +686,12 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
   };
 
   useEffect(() => {
-    void loadTree();
-    void openFile('src/game/gameConfig.ts');
+    void (async () => {
+      const detected = await loadTree();
+      await openFile('src/game/gameConfig.ts', detected);
+      const perm = await checkStoragePermission();
+      setStoragePersisted(perm.persisted);
+    })();
   }, []);
 
   useEffect(() => {
@@ -652,13 +808,21 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
     ) : null;
 
   return (
-    <div className="studio-interactive flex h-screen w-screen flex-col overflow-hidden bg-[#070b10] text-slate-100">
+    <div className="studio-interactive flex h-[100dvh] w-full flex-col overflow-hidden bg-[#070b10] text-slate-100">
       <input
         ref={backupInputRef}
         type="file"
         accept=".json"
         className="hidden"
         onChange={(e) => void importFullBackup(e)}
+      />
+      <input
+        ref={importCodeInputRef}
+        type="file"
+        multiple
+        accept=".ts,.tsx,.js,.jsx,.css,.json,.md,.txt"
+        className="hidden"
+        onChange={(e) => void handleImportCodeFiles(e)}
       />
 
       {/* Top Studio Navigation Bar */}
@@ -930,6 +1094,30 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowPermissions(true)}
+                    className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[10px] font-semibold ${
+                      storageMode === 'server'
+                        ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+                        : 'border-sky-400/45 bg-sky-500/15 text-sky-200'
+                    }`}
+                  >
+                    <ShieldCheck className="h-3 w-3" />
+                    <span className="hidden sm:inline">
+                      {storageMode === 'server' ? 'Server R/W' : 'Device Mode'}
+                    </span>
+                  </button>
+                  {storageMode === 'device' && selectedFileMeta?.modifiedLocally && (
+                    <button
+                      type="button"
+                      onClick={() => void handleResetDeviceFile()}
+                      title="Restore original file snapshot"
+                      className="rounded border border-white/15 px-2 py-1 text-[10px] text-slate-200 hover:border-amber-400/50"
+                    >
+                      Original
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={downloadFileCopy}
@@ -2090,6 +2278,96 @@ export const AdminStudioPage: React.FC<AdminStudioPageProps> = ({
                   </div>
                 ))
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= DEVICE PERMISSIONS & ACCESS MODAL ================= */}
+      {showPermissions && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          onClick={() => setShowPermissions(false)}
+        >
+          <div
+            className="w-full max-w-md space-y-4 rounded-xl border border-white/15 bg-[#0a1017] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5 text-amber-300" />
+                <h3 className="text-sm font-bold text-white">Device File &amp; Storage Permissions</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPermissions(false)}
+                className="rounded-lg border border-white/15 p-1 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-white/10 bg-black/35 p-3 text-xs leading-relaxed text-slate-300">
+              <div>
+                Active Mode:{' '}
+                <strong className={storageMode === 'server' ? 'text-emerald-300' : 'text-sky-300'}>
+                  {storageMode === 'server' ? 'Live Server Read/Write (Dev URL)' : 'Device / APK Offline Mode'}
+                </strong>
+              </div>
+              <div className="mt-1 text-[11px] text-slate-400">
+                {storageMode === 'server'
+                  ? 'Edits write directly into the project src/ folder.'
+                  : 'Android APKs and shared links have no local dev server, so all project files load from the built-in snapshot and your edits save on your device.'}
+              </div>
+              <div className="mt-1.5 text-[11px] text-slate-400">
+                Persistent Storage:{' '}
+                <span className={storagePersisted ? 'text-emerald-300' : 'text-amber-300'}>
+                  {storagePersisted ? 'Granted' : 'Standard (click below to request)'}
+                </span>
+                {localFolderLabel && (
+                  <span className="ml-2 text-sky-300">· Folder: {localFolderLabel}</span>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleGrantStoragePermission()}
+                className="rounded-lg bg-[#e28d34] px-3 py-2 text-xs font-bold text-[#0c1014] hover:bg-[#f0a04a]"
+              >
+                Grant Persistent Storage Permission
+              </button>
+              <button
+                type="button"
+                onClick={() => importCodeInputRef.current?.click()}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-100 hover:border-amber-400/50"
+              >
+                Import Code Files from Device Storage
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRequestFolderAccess()}
+                className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs font-semibold text-slate-100 hover:border-amber-400/50"
+              >
+                Request Local Folder Access
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadTree()}
+                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs text-slate-200 hover:border-white/30"
+                >
+                  Retry Server API
+                </button>
+                <button
+                  type="button"
+                  onClick={exportLocalEditsJson}
+                  className="rounded-lg border border-white/15 bg-white/5 px-3 py-2 text-xs text-slate-200 hover:border-white/30"
+                >
+                  Export Edits ({getLocalEditsCount()})
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -81,7 +81,7 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
   };
 
   return (
-    <div className="flex min-h-screen w-screen flex-col bg-[#080d13] text-slate-100">
+    <div className="studio-interactive flex h-[100dvh] w-full flex-col overflow-y-auto bg-[#080d13] text-slate-100">
       <input ref={glbInputRef} type="file" accept=".glb,.gltf" className="hidden" onChange={(e) => void onFilePick(e)} />
 
       {/* Header */}

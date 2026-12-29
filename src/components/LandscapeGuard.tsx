@@ -34,7 +34,7 @@ interface LandscapeGuardProps {
   allowBypass?: boolean;
 }
 
-export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({ allowBypass = true }) => {
+export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({ allowBypass = false }) => {
   const [isPortrait, setIsPortrait] = useState(false);
   const [dismissed, setDismissed] = useState(false);
 
@@ -53,7 +53,7 @@ export const LandscapeGuard: React.FC<LandscapeGuardProps> = ({ allowBypass = tr
     };
   }, []);
 
-  if (!isPortrait || dismissed) return null;
+  if (!isPortrait || (allowBypass && dismissed)) return null;
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#070b10] px-6 text-center text-slate-100">

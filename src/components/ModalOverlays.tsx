@@ -5,6 +5,7 @@ interface ModalProps {
   hud: HudSnapshot;
   onResume: () => void;
   onRestart: () => void;
+  onNextLevel: () => void;
   onExitToHome: () => void;
   onGenderChange: (g: CharacterGender) => void;
   onDressChange: (d: DressCodeId) => void;
@@ -20,6 +21,7 @@ export const ModalOverlays: React.FC<ModalProps> = ({
   hud,
   onResume,
   onRestart,
+  onNextLevel,
   onExitToHome,
   onGenderChange,
   onDressChange,
@@ -113,7 +115,7 @@ export const ModalOverlays: React.FC<ModalProps> = ({
         <div className="w-full max-w-md space-y-5 rounded-xl border border-white/15 bg-[#0e141b] p-7 text-center shadow-2xl">
           <div>
             <div className={`text-xs font-semibold tracking-wider ${won ? 'text-emerald-400' : 'text-red-400'}`}>
-              {won ? 'Syndicate Network Dismantled' : 'Operative Down'}
+              {won ? `Level ${hud.level} Cleared` : `Operative Down · Level ${hud.level}`}
             </div>
             <h2 className="mt-1 font-display text-4xl font-extrabold tracking-wide text-white">
               {won ? 'Mission Complete' : 'Operation Failed'}
@@ -122,12 +124,26 @@ export const ModalOverlays: React.FC<ModalProps> = ({
 
           <div className="grid grid-cols-2 gap-3 border-y border-white/10 py-4 text-left">
             <div>
-              <div className="text-[11px] text-slate-400">Final Score</div>
-              <div className="font-mono-num text-xl font-bold text-amber-300">{hud.score}</div>
+              <div className="text-[11px] text-slate-400">
+                {won ? 'Coins Reward' : 'Total Coins'}
+              </div>
+              <div className="font-mono-num text-xl font-bold text-amber-300">
+                {won ? `+${hud.levelRewardCoins}` : hud.coins}
+              </div>
             </div>
             <div>
-              <div className="text-[11px] text-slate-400">Best Score</div>
-              <div className="font-mono-num text-xl font-bold text-white">{hud.bestScore}</div>
+              <div className="text-[11px] text-slate-400">
+                {won ? 'Total Coins' : 'Best Score'}
+              </div>
+              <div className="font-mono-num text-xl font-bold text-white">
+                {won ? hud.coins : hud.bestScore}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-400">Boxes Secured</div>
+              <div className="font-mono-num text-lg font-semibold text-emerald-300">
+                {hud.boxesCollected}/{hud.boxesTotal}
+              </div>
             </div>
             <div>
               <div className="text-[11px] text-slate-400">Eliminations</div>
@@ -136,8 +152,12 @@ export const ModalOverlays: React.FC<ModalProps> = ({
               </div>
             </div>
             <div>
+              <div className="text-[11px] text-slate-400">Score</div>
+              <div className="font-mono-num text-base font-semibold text-slate-200">{hud.score}</div>
+            </div>
+            <div>
               <div className="text-[11px] text-slate-400">Time</div>
-              <div className="font-mono-num text-lg font-semibold text-white">
+              <div className="font-mono-num text-base font-semibold text-slate-200">
                 {formatTime(hud.elapsedTime)}
               </div>
             </div>
@@ -145,18 +165,37 @@ export const ModalOverlays: React.FC<ModalProps> = ({
 
           {won && hud.stealthBonus && (
             <div className="text-xs font-medium text-emerald-300">
-              Stealth tracking bonus awarded (+400)
+              Stealth tracking bonus awarded (+400 score · +100 coins)
             </div>
           )}
 
           <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={onRestart}
-              className="w-full rounded-lg bg-[#e28d34] py-3 font-display text-lg font-bold tracking-wider text-[#0c1014] hover:bg-[#f0a04a]"
-            >
-              Deploy Again
-            </button>
+            {won ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onNextLevel}
+                  className="w-full rounded-lg bg-emerald-500 py-3 font-display text-lg font-bold tracking-wider text-[#06110a] hover:bg-emerald-400"
+                >
+                  Next Level ({hud.level + 1})
+                </button>
+                <button
+                  type="button"
+                  onClick={onRestart}
+                  className="w-full rounded-lg border border-amber-400/40 bg-amber-500/15 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  Replay Level
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={onRestart}
+                className="w-full rounded-lg bg-[#e28d34] py-3 font-display text-lg font-bold tracking-wider text-[#0c1014] hover:bg-[#f0a04a]"
+              >
+                Deploy Again
+              </button>
+            )}
             <button
               type="button"
               onClick={onExitToHome}

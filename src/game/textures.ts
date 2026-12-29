@@ -101,6 +101,9 @@ export interface ProceduralTexturePack {
   mistPuff: THREE.CanvasTexture;
   dinerSign: THREE.CanvasTexture;
   depotSign: THREE.CanvasTexture;
+  bunkerSign: THREE.CanvasTexture;
+  hazardStripe: THREE.CanvasTexture;
+  bunkerFloor: THREE.CanvasTexture;
   manhole: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   dispose: () => void;
@@ -796,6 +799,78 @@ export function createProceduralTextures(anisotropy: number): ProceduralTextureP
   };
   const dinerSign = track(makeSign('#2b1414', '#e8a852', 'HARBOR DINER', 'OPEN 24 HOURS · COFFEE', '#ffe5bd'));
   const depotSign = track(makeSign('#1b2229', '#c97e32', 'FREIGHT DEPOT 04', 'AUTHORIZED PERSONNEL ONLY', '#e8edf2'));
+  const bunkerSign = track(makeSign('#14181e', '#eab308', 'SUB-LEVEL 04', 'UNDERGROUND SYNDICATE GARAGE', '#fef08a'));
+
+  // 21. Hazard Warning Chevron Stripes (underground ramp portal & pillar bases)
+  const hazardStripe = track(
+    (() => {
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 64;
+      const ctx = c.getContext('2d')!;
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(0, 0, 256, 64);
+      ctx.fillStyle = '#181a1c';
+      for (let x = -64; x < 320; x += 48) {
+        ctx.beginPath();
+        ctx.moveTo(x, 64);
+        ctx.lineTo(x + 24, 64);
+        ctx.lineTo(x + 56, 0);
+        ctx.lineTo(x + 32, 0);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Subtle grime/wear
+      ctx.fillStyle = 'rgba(20, 20, 20, 0.16)';
+      ctx.fillRect(0, 44, 256, 20);
+      return finalizeTexture(c, anisotropy, 6, 1, true);
+    })()
+  );
+
+  // 22. Underground Garage Oil-Stained Concrete Slab with Expansion Joints
+  const bunkerFloor = track(
+    (() => {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 512;
+      const ctx = c.getContext('2d')!;
+      const rng = createRng(904);
+      ctx.fillStyle = '#2d3136';
+      ctx.fillRect(0, 0, 512, 512);
+      for (let i = 0; i < 480; i++) {
+        const x = rng() * 512;
+        const y = rng() * 512;
+        const r = 8 + rng() * 34;
+        ctx.fillStyle = rng() < 0.45 ? 'rgba(18, 20, 23, 0.22)' : 'rgba(66, 72, 78, 0.14)';
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Oil drip stains
+      for (let i = 0; i < 10; i++) {
+        const x = rng() * 512;
+        const y = rng() * 512;
+        ctx.fillStyle = 'rgba(12, 13, 15, 0.34)';
+        ctx.beginPath();
+        ctx.ellipse(x, y, 22 + rng() * 34, 14 + rng() * 20, rng() * Math.PI, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Concrete grid joints
+      ctx.strokeStyle = 'rgba(14, 16, 18, 0.72)';
+      ctx.lineWidth = 4;
+      for (let g = 0; g <= 512; g += 128) {
+        ctx.beginPath();
+        ctx.moveTo(g, 0);
+        ctx.lineTo(g, 512);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, g);
+        ctx.lineTo(512, g);
+        ctx.stroke();
+      }
+      return finalizeTexture(c, anisotropy, 12, 8, true);
+    })()
+  );
 
   // 20. Cast-iron Manhole Cover
   const manhole = track(
@@ -854,6 +929,9 @@ export function createProceduralTextures(anisotropy: number): ProceduralTextureP
     mistPuff,
     dinerSign,
     depotSign,
+    bunkerSign,
+    hazardStripe,
+    bunkerFloor,
     manhole,
     contactShadow,
     dispose: () => {

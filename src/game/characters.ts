@@ -78,26 +78,34 @@ function buildSculptedTorsoGeometry(isWoman: boolean, heightScale: number): THRE
         new THREE.Vector2(0.138, 0.52), // traps
         new THREE.Vector2(0.075, h), // neck base
       ];
-  const geo = new THREE.LatheGeometry(pts, 20);
-  geo.scale(1.06, 1.0, 0.66); // realistic human chest depth ratio
+  const geo = new THREE.LatheGeometry(pts, 28);
+  geo.scale(1.06, 1.0, 0.67); // realistic human chest depth ratio
   geo.computeVertexNormals();
   return geo;
 }
 
 function buildSculptedHeadGeometry(isWoman: boolean): THREE.SphereGeometry {
-  const geo = new THREE.SphereGeometry(isWoman ? 0.116 : 0.124, 22, 18);
+  const geo = new THREE.SphereGeometry(isWoman ? 0.116 : 0.124, 28, 22);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     let x = pos.getX(i);
     let y = pos.getY(i);
     let z = pos.getZ(i);
     // Elongate cranium vertically and slightly narrow jawline at bottom
-    y *= 1.18;
-    z *= 1.06;
+    y *= 1.19;
+    z *= 1.07;
     if (y < -0.02) {
       const jawT = Math.min(1, (-y - 0.02) / 0.12);
-      x *= 1 - jawT * (isWoman ? 0.34 : 0.24);
-      if (z > 0) z += jawT * 0.016; // subtle sculpted chin forward
+      x *= 1 - jawT * (isWoman ? 0.35 : 0.25);
+      if (z > 0) z += jawT * 0.018; // sculpted chin forward
+    }
+    // Subtle cheekbone prominence & brow ridge definition
+    if (z > 0.04 && y > -0.01 && y < 0.03) {
+      const cheek = Math.exp(-Math.pow((Math.abs(x) - 0.065) / 0.032, 2));
+      z += cheek * 0.009;
+    }
+    if (z > 0.07 && y > 0.03 && y < 0.055) {
+      z += isWoman ? 0.005 : 0.01;
     }
     // Flatten slightly at sides for realistic skull planes
     if (Math.abs(x) > 0.08 && y > -0.03 && y < 0.08) {
@@ -361,12 +369,25 @@ export function createHumanRig(opts: {
       pouch.position.set(px, 0.175 * heightScale, 0.142);
       torso.add(pouch);
     }
-    // Shoulder straps
+    // Tactical armor plate beveled front & back + sternum buckle
+    const frontPlate = new THREE.Mesh(
+      new THREE.BoxGeometry(isWoman ? 0.22 : 0.25, 0.25 * heightScale, 0.036),
+      makeMat(0x181c20, 0.52, 0.26)
+    );
+    frontPlate.position.set(0, 0.3 * heightScale, 0.132);
+    const backPlate = frontPlate.clone();
+    backPlate.position.z = -0.128;
+    torso.add(frontPlate, backPlate);
+    // Shoulder straps & brass D-rings
     for (const s of [-1, 1]) {
-      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.14, 0.21), vestMat);
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.145, 0.22), vestMat);
       strap.position.set(s * 0.1, 0.45 * heightScale, 0);
       strap.rotation.z = s * -0.22;
       torso.add(strap);
+      const epaulette = new THREE.Mesh(new THREE.BoxGeometry(0.095, 0.022, 0.055), accentMat);
+      epaulette.position.set(s * (shoulderHalf - 0.02), 0.48 * heightScale, 0);
+      epaulette.rotation.z = s * -0.18;
+      torso.add(epaulette);
     }
     hitMaterials.push(vestMat);
   }
@@ -439,18 +460,21 @@ export function createHumanRig(opts: {
     head.add(ear);
   }
 
-  // Realistic recessed eyes (sclera + dark glossy iris) & brows
-  const scleraMat = makeMat(0xe6e4de, 0.3);
-  const irisMat = new THREE.MeshPhysicalMaterial({ color: 0x16191e, roughness: 0.08, clearcoat: 1.0 });
+  // Realistic recessed eyes (sclera + detailed iris + glossy cornea glint) & brows
+  const scleraMat = makeMat(0xe8e5de, 0.26);
+  const irisMat = makeMat(0x2f4354, 0.08, 0.22);
+  const pupilMat = makeMat(0x0b0d10, 0.04);
   for (const s of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 10, 8), scleraMat);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.016, 12, 10), scleraMat);
     eye.position.set(s * 0.038, 0.205, 0.106);
-    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 8), irisMat);
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.0095, 10, 8), irisMat);
     iris.position.set(s * 0.038, 0.205, 0.118);
-    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.005, 0.032, 3, 6), hairMat);
-    brow.rotation.z = Math.PI / 2 + s * -0.08;
-    brow.position.set(s * 0.038, 0.228, 0.114);
-    head.add(eye, iris, brow);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.0046, 8, 8), pupilMat);
+    pupil.position.set(s * 0.038, 0.205, 0.125);
+    const brow = new THREE.Mesh(new THREE.CapsuleGeometry(0.0052, 0.034, 4, 6), hairMat);
+    brow.rotation.z = Math.PI / 2 + s * -0.09;
+    brow.position.set(s * 0.038, 0.229, 0.116);
+    head.add(eye, iris, pupil, brow);
   }
 
   // Subtle sculpted lip line
@@ -605,30 +629,45 @@ export function createHumanRig(opts: {
   muzzlePoint.position.set(0, 0.03, 0.74);
   weaponMount.add(muzzlePoint);
 
-  // Smooth articulated legs + sculpted boots
+  // Smooth articulated legs + tactical holster/knee pads + sculpted boots
   const buildLeg = (side: -1 | 1) => {
     const leg = new THREE.Group();
     leg.position.set(side * (hipW * 0.54), -0.04, 0);
     const thigh = new THREE.Mesh(
-      new THREE.CapsuleGeometry(thighR, 0.32 * heightScale, 6, 12),
+      new THREE.CapsuleGeometry(thighR, 0.32 * heightScale, 8, 14),
       pantsMat
     );
     thigh.position.y = -0.22 * heightScale;
     thigh.castShadow = true;
     leg.add(thigh);
 
+    // Tactical drop-leg holster on right thigh for player/combat operatives
+    if (side === 1 && !ov?.roleTag && (opts.dressCode === 'tactical' || opts.dressCode === 'ranger')) {
+      const holsterStrap = new THREE.Mesh(new THREE.TorusGeometry(thighR * 1.04, 0.012, 6, 16), bootMat);
+      holsterStrap.rotation.x = Math.PI / 2;
+      holsterStrap.position.y = -0.18 * heightScale;
+      const holster = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.15, 0.09), bootMat);
+      holster.position.set(thighR + 0.012, -0.19 * heightScale, 0);
+      leg.add(holsterStrap, holster);
+    }
+
     const shin = new THREE.Group();
     shin.position.y = -0.44 * heightScale;
-    const knee = new THREE.Mesh(new THREE.SphereGeometry(thighR * 0.84, 10, 8), pantsMat);
+    const knee = new THREE.Mesh(new THREE.SphereGeometry(thighR * 0.84, 12, 10), pantsMat);
+    const kneePad = new THREE.Mesh(
+      new THREE.BoxGeometry(thighR * 1.15, 0.095, 0.04),
+      makeMat(0x16191d, 0.56, 0.18)
+    );
+    kneePad.position.set(0, 0.0, thighR * 0.72);
     const calf = new THREE.Mesh(
-      new THREE.CapsuleGeometry(thighR * 0.74, 0.28 * heightScale, 6, 12),
+      new THREE.CapsuleGeometry(thighR * 0.74, 0.28 * heightScale, 8, 14),
       pantsMat
     );
     calf.position.y = -0.2 * heightScale;
     calf.castShadow = true;
     const boot = buildBootMesh(bootMat, soleMat);
     boot.position.y = -0.47 * heightScale;
-    shin.add(knee, calf, boot);
+    shin.add(knee, kneePad, calf, boot);
     leg.add(shin);
     hips.add(leg);
     return { leg, shin };

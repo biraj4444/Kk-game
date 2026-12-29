@@ -30,33 +30,91 @@ export interface WorldLightAnim {
   flicker: boolean;
 }
 
+export interface VirtualPointLight {
+  x: number;
+  y: number;
+  z: number;
+  color: number;
+  baseIntensity: number;
+  distance: number;
+  decay: number;
+  phase: number;
+  flicker: boolean;
+}
+
+export interface DrivableVehicle {
+  id: string;
+  name: string;
+  root: THREE.Group;
+  bodyGroup: THREE.Group;
+  wheels: THREE.Object3D[];
+  frontPivots: THREE.Group[];
+  brakeMats: THREE.MeshStandardMaterial[];
+  headlightCones: THREE.Mesh[];
+  pos: THREE.Vector3;
+  yaw: number;
+  speed: number;
+  steerAngle: number;
+  halfWidth: number;
+  halfLength: number;
+  isSuv: boolean;
+  maxSpeed: number;
+  accel: number;
+  occupied: boolean;
+  collider: ColliderBox;
+}
+
 export interface BuiltWorld {
   group: THREE.Group;
   colliders: ColliderBox[];
   buildings: EnterableBuilding[];
+  vehicles: DrivableVehicle[];
   lightAnims: WorldLightAnim[];
   campfirePos: THREE.Vector3;
   supplierPath: THREE.Vector3[];
-  enemySpawns: { pos: THREE.Vector3; role: 'guard' | 'dealer' | 'heavy'; zone: 'forest' | 'city' | 'warehouse'; patrol: THREE.Vector3[] }[];
+  enemySpawns: { pos: THREE.Vector3; role: 'guard' | 'dealer' | 'heavy'; zone: 'forest' | 'city' | 'warehouse' | 'underground'; patrol: THREE.Vector3[] }[];
   supplierSpawn: THREE.Vector3;
   civilianLoops: THREE.Vector3[][];
   deerHomes: THREE.Vector3[];
   wolfHomes: THREE.Vector3[];
   groundHeightAt: (x: number, z: number) => number;
+  walkableHeightAt: (x: number, z: number, currentY?: number) => number;
+  isUndergroundAt: (x: number, z: number, y: number) => boolean;
   isAsphaltAt: (x: number, z: number) => boolean;
-  getZoneLabel: (x: number, z: number) => { label: string; insideBuilding: EnterableBuilding | null };
+  getZoneLabel: (x: number, z: number, y?: number) => { label: string; insideBuilding: EnterableBuilding | null; underground: boolean };
+  setLampFactor: (factor: number) => void;
   update: (time: number, dt: number, playerPos: THREE.Vector3) => void;
-  minimapRects: { x: number; z: number; w: number; d: number; kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' }[];
+  minimapRects: { x: number; z: number; w: number; d: number; kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' | 'underground' }[];
 }
 
-export const WORLD_PLAY_RADIUS = 128;
+export const WORLD_PLAY_RADIUS = 196;
+
+// Subterranean Syndicate Bunker & Ramp bounds
+export const BUNKER_BOUNDS = {
+  minX: 34,
+  maxX: 114,
+  minZ: 92,
+  maxZ: 142,
+  floorY: -6.8,
+  ceilingY: -0.25,
+};
+export const RAMP_BOUNDS = {
+  minX: 54.5,
+  maxX: 65.5,
+  minZ: 58,
+  maxZ: 92,
+};
+
+export function rampHeightAtZ(z: number): number {
+  const t = THREE.MathUtils.clamp((z - RAMP_BOUNDS.minZ) / (RAMP_BOUNDS.maxZ - RAMP_BOUNDS.minZ), 0, 1);
+  return BUNKER_BOUNDS.floorY * t;
+}
 
 export function groundHeightAt(x: number, z: number): number {
   // Smooth creek depression around x = -8
   const creekCenter = -8 + Math.sin(z * 0.032) * 5.2;
   const distCreek = Math.abs(x - creekCenter);
   let creekDip = 0;
-  // Keep wooden bridge deck area flat at z ~ 0 and city road crossing at z ~ 36
   const nearBridge1 = Math.abs(z) < 5.5;
   const nearBridge2 = Math.abs(z - 36) < 6.5;
   if (!nearBridge1 && !nearBridge2 && distCreek < 6.5) {
@@ -64,11 +122,19 @@ export function groundHeightAt(x: number, z: number): number {
     creekDip = -t * t * 1.15;
   }
 
-  // City side (east of x = 4) stays flat for clean roads/buildings
+  // City side (east of x = 4) stays flat for clean roads/buildings/ramps
   if (x > 2) {
+    // Carve open-cut vehicle ramp leading straight into Sub-Level 04 Underground Bunker
+    if (x >= RAMP_BOUNDS.minX - 0.8 && x <= RAMP_BOUNDS.maxX + 0.8 && z >= RAMP_BOUNDS.minZ && z <= RAMP_BOUNDS.maxZ + 0.6) {
+      return rampHeightAtZ(z) - 0.08;
+    }
+    // Lower raw terrain mesh cleanly below the underground bunker floor so zero terrain pokes inside!
+    if (x >= BUNKER_BOUNDS.minX - 2 && x <= BUNKER_BOUNDS.maxX + 2 && z >= BUNKER_BOUNDS.minZ && z <= BUNKER_BOUNDS.maxZ + 2) {
+      return BUNKER_BOUNDS.floorY - 0.45;
+    }
     // Distant eastern/perimeter rise outside playable zone
-    const edgeDist = Math.max(0, Math.hypot(x, z) - 134);
-    return edgeDist > 0 ? Math.min(26, edgeDist * edgeDist * 0.012) : 0;
+    const edgeDist = Math.max(0, Math.hypot(x, z) - 202);
+    return edgeDist > 0 ? Math.min(30, edgeDist * edgeDist * 0.012) : 0;
   }
 
   // Gentle Pacific-Northwest forest hills (flattened around cabin & campfire clearings)
@@ -90,9 +156,9 @@ export function groundHeightAt(x: number, z: number): number {
 
   // Natural mountain ring outside playable radius
   const radial = Math.hypot(x, z);
-  if (radial > 130) {
-    const e = radial - 130;
-    h += Math.min(34, e * e * 0.016 + Math.sin(Math.atan2(z, x) * 9) * e * 0.14);
+  if (radial > 198) {
+    const e = radial - 198;
+    h += Math.min(38, e * e * 0.016 + Math.sin(Math.atan2(z, x) * 9) * e * 0.14);
   }
   return h;
 }
@@ -105,19 +171,25 @@ function makeRng(seed: number) {
   };
 }
 
-export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolean): BuiltWorld {
+export function buildWorld(
+  textures: ProceduralTexturePack,
+  isSoftwareGl: boolean,
+  isMobileTier = false
+): BuiltWorld {
   const group = new THREE.Group();
   const colliders: ColliderBox[] = [];
   const buildings: EnterableBuilding[] = [];
+  const vehicles: DrivableVehicle[] = [];
   const lightAnims: WorldLightAnim[] = [];
+  const virtualLights: VirtualPointLight[] = [];
   const minimapRects: BuiltWorld['minimapRects'] = [];
   const rng = makeRng(4207);
 
   // =========================================================================
-  // 1. CONTINUOUS TERRAIN MESH (500m x 500m extending beyond playable area)
+  // 1. CONTINUOUS TERRAIN MESH (620m x 620m extending beyond expanded world)
   // =========================================================================
-  const terrainSize = 460;
-  const segs = isSoftwareGl ? 64 : 96;
+  const terrainSize = 620;
+  const segs = isSoftwareGl ? 76 : 112;
   const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, segs, segs);
   terrainGeo.rotateX(-Math.PI / 2);
   const posAttr = terrainGeo.attributes.position as THREE.BufferAttribute;
@@ -328,13 +400,15 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     }
   };
 
-  // North-South Main Avenue (x = 18) & East Warehouse Street (x = 60)
-  addRoad(18, 0, 12, 230, 'ns');
-  addRoad(60, 0, 11, 220, 'ns');
-  // East-West Cross Streets (z = 0, z = 36, z = -56)
-  addRoad(60, 0, 96, 11, 'ew');
-  addRoad(52, 36, 108, 10, 'ew');
-  addRoad(58, -56, 98, 10, 'ew');
+  // North-South Main Avenue (x = 18), East Tunnel Avenue (x = 60 -> leads straight into Sub-Level 04!), & Far-East Highway (x = 132)
+  addRoad(18, 0, 12, 300, 'ns');
+  addRoad(60, -24, 11, 168, 'ns');
+  addRoad(132, 0, 12, 280, 'ns');
+  // East-West Cross Streets (z = 0, z = 36, z = -56, z = 102 over plaza)
+  addRoad(74, 0, 128, 12, 'ew');
+  addRoad(70, 36, 136, 10, 'ew');
+  addRoad(74, -56, 128, 10, 'ew');
+  addRoad(124, 108, 28, 11, 'ew');
 
   // Crosswalk stripes at central intersection (18, 0)
   for (let i = -4; i <= 4; i++) {
@@ -466,48 +540,58 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
         if (side === 'e') wp.set(opts.cx + opts.w / 2, y0 + 1.0, opts.cz + dr.offset);
         doorPositions.push(wp);
 
-        // Optional swinging wooden door leaf (starts ajar/openable with F)
-        if (dr.addLeaf && dr.width <= 2.2) {
-          const pivot = new THREE.Group();
-          const leafW = dr.width - 0.12;
-          const leaf = new THREE.Mesh(new THREE.BoxGeometry(leafW, doorH - 0.12, 0.09), doorLeafMat);
-          leaf.position.set(leafW / 2, (doorH - 0.12) / 2, 0);
-          leaf.castShadow = true;
-          pivot.add(leaf);
-          // Brass doorknob
-          const knob = new THREE.Mesh(
-            new THREE.SphereGeometry(0.05, 8, 8),
-            new THREE.MeshStandardMaterial({ color: 0xc9a24b, metalness: 0.9, roughness: 0.25 })
-          );
-          knob.position.set(leafW - 0.16, 1.05, 0.07);
-          pivot.add(knob);
+        // Swinging wooden/steel door leaf (single for standard doors, double leaves for wide bay doors!)
+        if (dr.addLeaf) {
+          const makeLeaf = (leafW: number, posX: number, posZ: number, baseRot: number, openSign: number) => {
+            const pivot = new THREE.Group();
+            const mat = dr.width > 2.4 ? pilasterMat : doorLeafMat;
+            const leaf = new THREE.Mesh(new THREE.BoxGeometry(leafW, doorH - 0.12, 0.09), mat);
+            leaf.position.set(leafW / 2, (doorH - 0.12) / 2, 0);
+            leaf.castShadow = true;
+            pivot.add(leaf);
+            const knob = new THREE.Mesh(
+              new THREE.SphereGeometry(0.05, 8, 8),
+              new THREE.MeshStandardMaterial({ color: 0xc9a24b, metalness: 0.9, roughness: 0.25 })
+            );
+            knob.position.set(leafW - 0.16, 1.05, 0.07);
+            pivot.add(knob);
+            pivot.position.set(posX, 0.12, posZ);
+            const openRot = baseRot + Math.PI * 0.58 * openSign;
+            pivot.rotation.y = openRot;
+            bGroup.add(pivot);
+            doorLeaves.push({
+              pivot,
+              closedRot: baseRot,
+              openRot,
+              isOpen: true,
+              currentRot: openRot,
+              worldPos: wp.clone(),
+            });
+          };
 
-          let baseRot = 0;
-          if (side === 'n') {
-            pivot.position.set(dStart + 0.06, 0.12, -opts.d / 2 + t / 2);
-            baseRot = 0;
-          } else if (side === 's') {
-            pivot.position.set(dStart + 0.06, 0.12, opts.d / 2 - t / 2);
-            baseRot = 0;
-          } else if (side === 'w') {
-            pivot.position.set(-opts.w / 2 + t / 2, 0.12, dStart + 0.06);
-            baseRot = -Math.PI / 2;
+          if (dr.width <= 2.4) {
+            const leafW = dr.width - 0.12;
+            if (side === 'n') makeLeaf(leafW, dStart + 0.06, -opts.d / 2 + t / 2, 0, 1);
+            else if (side === 's') makeLeaf(leafW, dStart + 0.06, opts.d / 2 - t / 2, 0, 1);
+            else if (side === 'w') makeLeaf(leafW, -opts.w / 2 + t / 2, dStart + 0.06, -Math.PI / 2, 1);
+            else makeLeaf(leafW, opts.w / 2 - t / 2, dStart + 0.06, -Math.PI / 2, 1);
           } else {
-            pivot.position.set(opts.w / 2 - t / 2, 0.12, dStart + 0.06);
-            baseRot = -Math.PI / 2;
+            // Double bay doors on big industrial & civic buildings!
+            const halfW = (dr.width - 0.18) / 2;
+            if (side === 'n') {
+              makeLeaf(halfW, dStart + 0.06, -opts.d / 2 + t / 2, 0, 1);
+              makeLeaf(halfW, dEnd - 0.06, -opts.d / 2 + t / 2, Math.PI, -1);
+            } else if (side === 's') {
+              makeLeaf(halfW, dStart + 0.06, opts.d / 2 - t / 2, 0, 1);
+              makeLeaf(halfW, dEnd - 0.06, opts.d / 2 - t / 2, Math.PI, -1);
+            } else if (side === 'w') {
+              makeLeaf(halfW, -opts.w / 2 + t / 2, dStart + 0.06, -Math.PI / 2, 1);
+              makeLeaf(halfW, -opts.w / 2 + t / 2, dEnd - 0.06, Math.PI / 2, -1);
+            } else {
+              makeLeaf(halfW, opts.w / 2 - t / 2, dStart + 0.06, -Math.PI / 2, 1);
+              makeLeaf(halfW, opts.w / 2 - t / 2, dEnd - 0.06, Math.PI / 2, -1);
+            }
           }
-          // Start doors partially open so entry/exit reads instantly!
-          const openRot = baseRot + Math.PI * 0.58;
-          pivot.rotation.y = openRot;
-          bGroup.add(pivot);
-          doorLeaves.push({
-            pivot,
-            closedRot: baseRot,
-            openRot,
-            isOpen: true,
-            currentRot: openRot,
-            worldPos: wp.clone(),
-          });
         }
 
         cursor = dEnd;
@@ -648,18 +732,15 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     }
     bGroup.add(roofGroup);
 
-    // Interior warm light
-    const light = new THREE.PointLight(
-      opts.lightColor ?? 0xffb35c,
-      opts.lightIntensity ?? 18,
-      Math.max(opts.w, opts.d) * 1.45,
-      1.7
-    );
-    light.position.set(0, opts.h - 0.55, 0);
-    bGroup.add(light);
-    lightAnims.push({
-      light,
+    // Register interior warm light in virtual light pool (culled to nearest 3 hardware PointLights!)
+    virtualLights.push({
+      x: opts.cx,
+      y: opts.h - 0.55,
+      z: opts.cz,
+      color: opts.lightColor ?? 0xffb35c,
       baseIntensity: opts.lightIntensity ?? 18,
+      distance: Math.max(opts.w, opts.d) * 1.55,
+      decay: 1.6,
       phase: rng() * Math.PI * 2,
       flicker: opts.furniture === 'warehouse' || opts.furniture === 'cabin',
     });
@@ -960,13 +1041,57 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     floorMat: concreteFloorMat,
     roofColor: 0x1f252b,
     doors: [
-      { side: 'w', offset: 0, width: 4.2 },
-      { side: 's', offset: -1.5, width: 4.0 },
+      { side: 'w', offset: 0, width: 4.0, addLeaf: true },
+      { side: 's', offset: -1.5, width: 3.8, addLeaf: true },
       { side: 'n', offset: 2.5, width: 2.2, addLeaf: true },
     ],
     lightColor: 0xffb35c,
     lightIntensity: 32,
     furniture: 'warehouse',
+  });
+
+  // Building 5: Mercer Trade Tower Lobby (Big Enterable City Building with 3 Doors!)
+  createEnterableBuilding({
+    id: 'mercer_tower',
+    name: 'Mercer Trade Tower',
+    cx: 82,
+    cz: 18,
+    w: 16,
+    d: 14,
+    h: 5.4,
+    wallMat: concreteMat,
+    floorMat: concreteFloorMat,
+    roofColor: 0x222831,
+    doors: [
+      { side: 'w', offset: 0, width: 3.2, addLeaf: true },
+      { side: 'n', offset: -1.5, width: 2.2, addLeaf: true },
+      { side: 's', offset: 1.5, width: 2.2, addLeaf: true },
+    ],
+    lightColor: 0xc2dfff,
+    lightIntensity: 26,
+    furniture: 'safehouse',
+  });
+
+  // Building 6: Northbridge Grand Hall (Big Enterable City Building with Double Doors!)
+  createEnterableBuilding({
+    id: 'grand_hall',
+    name: 'Northbridge Grand Hall',
+    cx: 38,
+    cz: 56,
+    w: 16,
+    d: 12,
+    h: 5.1,
+    wallMat: brickMat,
+    floorMat: woodFloorMat,
+    roofColor: 0x2b2421,
+    doors: [
+      { side: 'n', offset: 0, width: 3.4, addLeaf: true },
+      { side: 'w', offset: -0.5, width: 2.2, addLeaf: true },
+      { side: 'e', offset: 0.5, width: 2.2, addLeaf: true },
+    ],
+    lightColor: 0xffd093,
+    lightIntensity: 24,
+    furniture: 'diner',
   });
 
   // =========================================================================
@@ -981,15 +1106,17 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     metalness: 0.35,
   });
   const skylineDefs = [
-    { x: 96, z: 20, w: 16, d: 14, h: 24 },
     { x: 112, z: -26, w: 18, d: 18, h: 32 },
-    { x: 114, z: 4, w: 15, d: 14, h: 20 },
+    { x: 114, z: 12, w: 15, d: 14, h: 24 },
     { x: 86, z: 62, w: 18, d: 15, h: 28 },
-    { x: 40, z: 66, w: 16, d: 14, h: 22 },
     { x: 42, z: -76, w: 18, d: 14, h: 26 },
     { x: 84, z: -78, w: 20, d: 14, h: 34 },
     { x: 116, z: -64, w: 16, d: 16, h: 38 },
     { x: 116, z: 54, w: 16, d: 18, h: 29 },
+    // Extended Far-East Industrial & Downtown Skyline
+    { x: 158, z: -34, w: 20, d: 18, h: 36 },
+    { x: 160, z: 22, w: 18, d: 20, h: 30 },
+    { x: 156, z: 78, w: 18, d: 18, h: 24 },
   ];
   for (const b of skylineDefs) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(b.w, b.h, b.d), skylineMat);
@@ -1016,24 +1143,316 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
   }
 
   // =========================================================================
-  // 6. COMPOSITE CITY PROPS: VEHICLES, STREETLAMPS, HYDRANTS, DUMPSTERS
+  // 5B. SUB-LEVEL 04 UNDERGROUND SYNDICATE BUNKER & DRIVABLE VEHICLE RAMP
+  // =========================================================================
+  {
+    const bMinX = BUNKER_BOUNDS.minX;
+    const bMaxX = BUNKER_BOUNDS.maxX;
+    const bMinZ = BUNKER_BOUNDS.minZ;
+    const bMaxZ = BUNKER_BOUNDS.maxZ;
+    const bw = bMaxX - bMinX;
+    const bd = bMaxZ - bMinZ;
+    const bcx = (bMinX + bMaxX) / 2;
+    const bcz = (bMinZ + bMaxZ) / 2;
+    const fy = BUNKER_BOUNDS.floorY; // -6.8m
+    const cy = BUNKER_BOUNDS.ceilingY; // -0.25m
+    const wallH = cy - fy;
+
+    const rMinX = RAMP_BOUNDS.minX;
+    const rMaxX = RAMP_BOUNDS.maxX;
+    const rMinZ = RAMP_BOUNDS.minZ;
+    const rMaxZ = RAMP_BOUNDS.maxZ;
+    const rw = rMaxX - rMinX;
+    const rLen = rMaxZ - rMinZ;
+    const rcx = (rMinX + rMaxX) / 2;
+
+    const bFloorMat = new THREE.MeshStandardMaterial({
+      map: textures.bunkerFloor,
+      roughness: 0.62,
+      metalness: 0.16,
+    });
+    const bWallMat = new THREE.MeshStandardMaterial({
+      map: textures.concreteWall,
+      normalMap: textures.concreteNormal,
+      normalScale: new THREE.Vector2(1.25, 1.25),
+      color: 0x626a73,
+      roughness: 0.84,
+      metalness: 0.08,
+    });
+    const hazardMat = new THREE.MeshStandardMaterial({
+      map: textures.hazardStripe,
+      roughness: 0.6,
+      metalness: 0.12,
+    });
+    const steelBeamMat = new THREE.MeshStandardMaterial({
+      color: 0x262c34,
+      roughness: 0.45,
+      metalness: 0.78,
+    });
+    const tubeLightMat = new THREE.MeshBasicMaterial({ color: 0xffe4b2 });
+    const redBeaconMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
+
+    // 1. Sloped Drivable Asphalt Ramp from Surface (z=58, y=0) to Bunker Floor (z=92, y=-6.8)
+    const slopeLen = Math.hypot(rLen, Math.abs(fy));
+    const slopeAngle = Math.atan2(Math.abs(fy), rLen);
+    const rampDeck = new THREE.Mesh(new THREE.BoxGeometry(rw + 0.6, 0.35, slopeLen + 0.8), asphaltMat);
+    rampDeck.position.set(rcx, fy * 0.5 - 0.12, (rMinZ + rMaxZ) / 2);
+    rampDeck.rotation.x = slopeAngle;
+    rampDeck.receiveShadow = true;
+    group.add(rampDeck);
+
+    // Ramp center dashed yellow line
+    for (let i = 0; i < 6; i++) {
+      const f = (i + 0.5) / 6;
+      const lz = rMinZ + f * rLen;
+      const ly = fy * f + 0.05;
+      const dash = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 2.2), yellowLineMat);
+      dash.position.set(rcx, ly, lz);
+      dash.rotation.x = slopeAngle;
+      group.add(dash);
+    }
+
+    // Ramp retaining concrete walls & hazard curbs
+    for (const side of [-1, 1]) {
+      const rx = rcx + side * (rw / 2 + 0.45);
+      const rWall = new THREE.Mesh(new THREE.BoxGeometry(0.9, Math.abs(fy) + 1.2, rLen + 0.8), bWallMat);
+      rWall.position.set(rx, fy * 0.5 + 0.2, (rMinZ + rMaxZ) / 2);
+      rWall.receiveShadow = true;
+      group.add(rWall);
+      const curb = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.42, rLen), hazardMat);
+      curb.position.set(rx, 0.62, (rMinZ + rMaxZ) / 2);
+      group.add(curb);
+      colliders.push({
+        minX: rx - 0.5,
+        maxX: rx + 0.5,
+        minZ: rMinZ,
+        maxZ: rMaxZ,
+        minY: fy - 0.5,
+        maxY: 1.5,
+        isWall: true,
+        isCover: true,
+      });
+    }
+
+    // Overhead Entry Portal Arch & Illuminated Sign at z = 60 (visible from street!)
+    for (const side of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.85, 4.6, 0.85), steelBeamMat);
+      post.position.set(rcx + side * (rw / 2 + 0.45), 2.3, rMinZ + 0.8);
+      post.castShadow = true;
+      group.add(post);
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.26, 10, 8), redBeaconMat);
+      beacon.position.set(rcx + side * (rw / 2 + 0.45), 4.75, rMinZ + 0.8);
+      group.add(beacon);
+    }
+    const header = new THREE.Mesh(new THREE.BoxGeometry(rw + 2.2, 1.35, 0.9), steelBeamMat);
+    header.position.set(rcx, 4.05, rMinZ + 0.8);
+    group.add(header);
+    const portalSign = new THREE.Mesh(
+      new THREE.BoxGeometry(rw + 0.4, 1.15, 0.14),
+      new THREE.MeshStandardMaterial({
+        map: textures.bunkerSign,
+        emissiveMap: textures.bunkerSign,
+        emissive: new THREE.Color(0xfacc15),
+        emissiveIntensity: 0.65,
+        roughness: 0.4,
+      })
+    );
+    portalSign.position.set(rcx, 4.05, rMinZ + 0.25);
+    group.add(portalSign);
+
+    // 2. Underground Concrete Hall Floor & Walkable Surface Roof Plaza Deck
+    const bFloor = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.4, bd), bFloorMat);
+    bFloor.position.set(bcx, fy - 0.2, bcz);
+    bFloor.receiveShadow = true;
+    group.add(bFloor);
+
+    // Solid roof slab doubles as surface lot directly OVER the underground bunker!
+    const roofSlab = new THREE.Mesh(new THREE.BoxGeometry(bw + 1.0, 0.42, bd + 1.0), sidewalkMat);
+    roofSlab.position.set(bcx, -0.18, bcz);
+    roofSlab.receiveShadow = true;
+    group.add(roofSlab);
+
+    // Painted underground parking bay lines
+    for (let px = bMinX + 10; px < bMaxX - 10; px += 8) {
+      const bay = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 6.2), whiteLineMat);
+      bay.rotation.x = -Math.PI / 2;
+      bay.position.set(px, fy + 0.03, bMaxZ - 7);
+      group.add(bay);
+    }
+
+    // Bunker Perimeter Concrete Walls (north wall split open around ramp portal x=[54.5, 65.5])
+    const addBWall = (wx: number, wz: number, w: number, d: number) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, wallH + 0.4, d), bWallMat);
+      m.position.set(wx, fy + wallH / 2, wz);
+      m.receiveShadow = true;
+      group.add(m);
+      colliders.push({
+        minX: wx - w / 2,
+        maxX: wx + w / 2,
+        minZ: wz - d / 2,
+        maxZ: wz + d / 2,
+        minY: fy - 0.5,
+        maxY: cy,
+        isWall: true,
+        isCover: true,
+      });
+    };
+    addBWall(bcx, bMaxZ + 0.4, bw + 1.6, 0.85); // South wall
+    addBWall(bMinX - 0.4, bcz, 0.85, bd + 1.6); // West wall
+    addBWall(bMaxX + 0.4, bcz, 0.85, bd + 1.6); // East wall
+    // North wall left & right of ramp portal
+    const nLeftW = rMinX - bMinX;
+    addBWall(bMinX + nLeftW / 2, bMinZ - 0.4, nLeftW, 0.85);
+    const nRightW = bMaxX - rMaxX;
+    addBWall(rMaxX + nRightW / 2, bMinZ - 0.4, nRightW, 0.85);
+
+    // Steel ceiling I-beam girders & hanging industrial tube lights
+    for (let gz = bMinZ + 10; gz <= bMaxZ - 8; gz += 12) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.55, 0.45), steelBeamMat);
+      beam.position.set(bcx, cy - 0.45, gz);
+      group.add(beam);
+      for (let lx = bMinX + 12; lx <= bMaxX - 12; lx += 22) {
+        const tube = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.14, 0.28), tubeLightMat);
+        tube.position.set(lx, cy - 0.78, gz);
+        group.add(tube);
+        virtualLights.push({
+          x: lx,
+          y: cy - 1.1,
+          z: gz,
+          color: 0xffd28a,
+          baseIntensity: 28,
+          distance: 32,
+          decay: 1.45,
+          phase: (lx + gz) * 0.1,
+          flicker: gz === bMinZ + 22 && lx === bMinX + 34,
+        });
+      }
+    }
+
+    // 8 Reinforced Concrete Support Pillars with Hazard Bases (genuine cover!)
+    for (const px of [48, 72, 92, 104]) {
+      for (const pz of [106, 126]) {
+        const pil = new THREE.Mesh(new THREE.BoxGeometry(1.85, wallH, 1.85), bWallMat);
+        pil.position.set(px, fy + wallH / 2, pz);
+        pil.castShadow = !isSoftwareGl;
+        pil.receiveShadow = true;
+        group.add(pil);
+        const baseBand = new THREE.Mesh(new THREE.BoxGeometry(1.94, 1.0, 1.94), hazardMat);
+        baseBand.position.set(px, fy + 0.5, pz);
+        group.add(baseBand);
+        colliders.push({
+          minX: px - 0.96,
+          maxX: px + 0.96,
+          minZ: pz - 0.96,
+          maxZ: pz + 0.96,
+          minY: fy - 0.2,
+          maxY: cy,
+          isWall: true,
+          isCover: true,
+        });
+      }
+    }
+
+    // Underground Syndicate Supply Crates & Cover Barricades
+    const bCrateMat = new THREE.MeshStandardMaterial({ color: 0x4b422d, roughness: 0.88 });
+    const bDrumMat = new THREE.MeshStandardMaterial({ color: 0x7a2b20, roughness: 0.45, metalness: 0.5 });
+    for (const [cx, cz, cw, cd, ch] of [
+      [82, 114, 2.8, 1.4, 1.25],
+      [96, 118, 2.2, 2.0, 1.45],
+      [64, 118, 2.4, 1.2, 1.1],
+      [54, 128, 2.6, 1.4, 1.3],
+      [100, 132, 3.0, 1.4, 1.4],
+    ]) {
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(cw, ch, cd), bCrateMat);
+      crate.position.set(cx, fy + ch / 2, cz);
+      crate.castShadow = true;
+      crate.receiveShadow = true;
+      group.add(crate);
+      colliders.push({
+        minX: cx - cw / 2,
+        maxX: cx + cw / 2,
+        minZ: cz - cd / 2,
+        maxZ: cz + cd / 2,
+        minY: fy,
+        maxY: fy + ch,
+        isCover: true,
+      });
+    }
+    for (const [dx, dz] of [
+      [78, 104],
+      [79.2, 104.8],
+      [98, 108],
+      [42, 102],
+    ]) {
+      const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 1.05, 10), bDrumMat);
+      drum.position.set(dx, fy + 0.525, dz);
+      drum.castShadow = true;
+      group.add(drum);
+      colliders.push({
+        minX: dx - 0.38,
+        maxX: dx + 0.38,
+        minZ: dz - 0.38,
+        maxZ: dz + 0.38,
+        minY: fy,
+        maxY: fy + 1.05,
+        isCover: true,
+      });
+    }
+
+    // Surface skylight vents & perimeter safety bollards marking the underground garage overhead
+    for (let bx = bMinX + 4; bx <= bMaxX - 4; bx += 16) {
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.55, 2.0), steelBeamMat);
+      vent.position.set(bx, 0.32, bMaxZ - 2.5);
+      group.add(vent);
+    }
+
+    minimapRects.push({ x: rcx, z: (rMinZ + rMaxZ) / 2, w: rw, d: rLen, kind: 'underground' });
+    minimapRects.push({ x: bcx, z: bcz, w: bw, d: bd, kind: 'underground' });
+  }
+
+  // =========================================================================
+  // 6. DRIVABLE VEHICLES, STREETLAMPS, HYDRANTS, DUMPSTERS
   // =========================================================================
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x141517, roughness: 0.92 });
   const glassCarMat = new THREE.MeshStandardMaterial({ color: 0x1f2d38, roughness: 0.14, metalness: 0.85 });
   const chromeMat = new THREE.MeshStandardMaterial({ color: 0xaab4bd, roughness: 0.2, metalness: 0.9 });
-  const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfff0c4, emissive: 0xffd573, emissiveIntensity: 1.4 });
-  const taillightMat = new THREE.MeshStandardMaterial({ color: 0xd9362b, emissive: 0xc22219, emissiveIntensity: 1.2 });
+  const headlightMat = new THREE.MeshStandardMaterial({ color: 0xfff0c4, emissive: 0xffd573, emissiveIntensity: 1.5 });
+  const coneGeo = new THREE.ConeGeometry(2.6, 13, 12, 1, true);
+  coneGeo.rotateX(Math.PI / 2);
+  coneGeo.translate(0, 0, 6.5);
+  const coneMat = new THREE.MeshBasicMaterial({
+    color: 0xffe4a8,
+    transparent: true,
+    opacity: 0.11,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
 
-  const spawnCar = (cx: number, cz: number, rotY: number, bodyHex: number, isSuv: boolean) => {
+  const spawnCar = (
+    id: string,
+    name: string,
+    cx: number,
+    cz: number,
+    rotY: number,
+    bodyHex: number,
+    isSuv: boolean,
+    spawnY?: number
+  ) => {
     const car = new THREE.Group();
+    const bodyGroup = new THREE.Group();
+    car.add(bodyGroup);
     const len = isSuv ? 4.8 : 4.4;
     const width = isSuv ? 2.02 : 1.88;
-    const bodyMat = new THREE.MeshPhysicalMaterial({
+    const bodyMat = new THREE.MeshStandardMaterial({
       color: bodyHex,
-      roughness: 0.22,
-      metalness: 0.76,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.1,
+      roughness: 0.2,
+      metalness: 0.82,
+    });
+    const brakeMat = new THREE.MeshStandardMaterial({
+      color: 0xd9362b,
+      emissive: 0xc22219,
+      emissiveIntensity: 1.15,
     });
 
     // Sculpted aerodynamic side-profile extruded with bevels (no stacked boxes!)
@@ -1041,19 +1460,19 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     const hl = len / 2;
     prof.moveTo(-hl, 0.34);
     prof.lineTo(-hl, 0.78);
-    prof.lineTo(-hl + 0.35, 0.94); // rear deck/bumper
+    prof.lineTo(-hl + 0.35, 0.94);
     if (isSuv) {
-      prof.lineTo(-hl + 0.5, 1.62); // SUV hatch slope
-      prof.lineTo(0.45, 1.64); // roof
-      prof.lineTo(1.15, 1.02); // windshield
+      prof.lineTo(-hl + 0.5, 1.62);
+      prof.lineTo(0.45, 1.64);
+      prof.lineTo(1.15, 1.02);
     } else {
-      prof.lineTo(-hl + 0.95, 0.98); // sedan trunk
-      prof.lineTo(-0.78, 1.44); // rear glass
-      prof.lineTo(0.32, 1.46); // roof
-      prof.lineTo(1.05, 0.96); // front windshield
+      prof.lineTo(-hl + 0.95, 0.98);
+      prof.lineTo(-0.78, 1.44);
+      prof.lineTo(0.32, 1.46);
+      prof.lineTo(1.05, 0.96);
     }
-    prof.lineTo(hl - 0.18, 0.82); // hood slope
-    prof.lineTo(hl, 0.62); // grille nose
+    prof.lineTo(hl - 0.18, 0.82);
+    prof.lineTo(hl, 0.62);
     prof.lineTo(hl, 0.34);
     prof.closePath();
 
@@ -1065,14 +1484,14 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
       bevelSegments: 3,
     });
     bodyGeo.center();
-    bodyGeo.rotateY(-Math.PI / 2); // align profile length with +Z
+    bodyGeo.rotateY(-Math.PI / 2);
     const chassis = new THREE.Mesh(bodyGeo, bodyMat);
     chassis.position.y = isSuv ? 0.99 : 0.9;
     chassis.castShadow = true;
     chassis.receiveShadow = true;
-    car.add(chassis);
+    bodyGroup.add(chassis);
 
-    // Side dark reflective window band
+    // Side dark reflective window band & mirrors
     const winH = isSuv ? 0.44 : 0.36;
     const winL = isSuv ? len * 0.54 : len * 0.42;
     const glassBand = new THREE.Mesh(
@@ -1080,59 +1499,110 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
       glassCarMat
     );
     glassBand.position.set(0, isSuv ? 1.32 : 1.18, isSuv ? -0.18 : -0.1);
-    car.add(glassBand);
+    bodyGroup.add(glassBand);
 
-    // Wheels with multi-part alloys & rubber tread
-    for (const wx of [-width / 2 + 0.04, width / 2 - 0.04]) {
-      for (const wz of [-len / 2 + 0.85, len / 2 - 0.85]) {
-        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.37, 0.24, 18), tireMat);
+    for (const side of [-1, 1]) {
+      const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.1, 0.14), bodyMat);
+      mirror.position.set(side * (width / 2 + 0.08), 1.0, 0.7);
+      bodyGroup.add(mirror);
+    }
+
+    // Articulated Steerable & Spinning Wheels!
+    const wheels: THREE.Object3D[] = [];
+    const frontPivots: THREE.Group[] = [];
+    const wheelZPositions = [-len / 2 + 0.85, len / 2 - 0.85];
+    for (const wz of wheelZPositions) {
+      const isFront = wz > 0;
+      for (const wx of [-width / 2 + 0.04, width / 2 - 0.04]) {
+        const steerPivot = new THREE.Group();
+        steerPivot.position.set(wx, 0.37, wz);
+        const spinPivot = new THREE.Group();
+        const w = new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.37, 0.26, 14), tireMat);
         w.rotation.z = Math.PI / 2;
-        w.position.set(wx, 0.37, wz);
-        w.castShadow = true;
-        car.add(w);
-        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.26, 12), chromeMat);
+        const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.28, 12), chromeMat);
         rim.rotation.z = Math.PI / 2;
-        rim.position.set(wx, 0.37, wz);
-        car.add(rim);
+        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.06, 0.36), bodyMat);
+        spinPivot.add(w, rim, spoke);
+        steerPivot.add(spinPivot);
+        car.add(steerPivot);
+        wheels.push(spinPivot);
+        if (isFront) frontPivots.push(steerPivot);
       }
     }
-    // Glowing headlights & taillights
+
+    // Glowing headlights, taillights & subtle headlight light-cones
+    const headlightCones: THREE.Mesh[] = [];
     for (const lx of [-width / 2 + 0.36, width / 2 - 0.36]) {
       const hlMesh = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 0.08), headlightMat);
       hlMesh.position.set(lx, 0.68, len / 2 + 0.03);
-      car.add(hlMesh);
-      const tlMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.11, 0.08), taillightMat);
+      bodyGroup.add(hlMesh);
+      const tlMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.11, 0.08), brakeMat);
       tlMesh.position.set(lx, 0.72, -len / 2 - 0.03);
-      car.add(tlMesh);
+      bodyGroup.add(tlMesh);
+      const cone = new THREE.Mesh(coneGeo, coneMat);
+      cone.position.set(lx, 0.56, len / 2 + 0.06);
+      cone.rotation.x = 0.06;
+      cone.visible = false;
+      bodyGroup.add(cone);
+      headlightCones.push(cone);
     }
-    // Subtle front grille
+
     const grille = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.16, 0.06), tireMat);
     grille.position.set(0, 0.54, len / 2 + 0.04);
-    car.add(grille);
-    car.position.set(cx, 0.02, cz);
+    bodyGroup.add(grille);
+
+    const startY = spawnY !== undefined ? spawnY : groundHeightAt(cx, cz);
+    car.position.set(cx, startY, cz);
     car.rotation.y = rotY;
     group.add(car);
 
     const cos = Math.abs(Math.cos(rotY));
     const hw = cos > 0.5 ? width / 2 : len / 2;
     const hd = cos > 0.5 ? len / 2 : width / 2;
-    colliders.push({
+    const collider: ColliderBox = {
       minX: cx - hw,
       maxX: cx + hw,
       minZ: cz - hd,
       maxZ: cz + hd,
-      minY: 0,
-      maxY: 1.8,
+      minY: startY,
+      maxY: startY + 1.8,
       isCover: true,
+    };
+    colliders.push(collider);
+
+    vehicles.push({
+      id,
+      name,
+      root: car,
+      bodyGroup,
+      wheels,
+      frontPivots,
+      brakeMats: [brakeMat],
+      headlightCones,
+      pos: new THREE.Vector3(cx, startY, cz),
+      yaw: rotY,
+      speed: 0,
+      steerAngle: 0,
+      halfWidth: width / 2,
+      halfLength: len / 2,
+      isSuv,
+      maxSpeed: isSuv ? 26 : 31,
+      accel: isSuv ? 15 : 19,
+      occupied: false,
+      collider,
     });
   };
 
-  spawnCar(14.5, -18, 0, 0x243447, false);
-  spawnCar(21.5, 22, Math.PI, 0x3a3e42, true);
-  spawnCar(63.2, -14, Math.PI * 0.96, 0x181b1f, true); // Syndicate black SUV near warehouse!
-  spawnCar(69.5, -42, Math.PI * 0.5, 0x5c2320, false);
-  spawnCar(44, 39.2, Math.PI / 2, 0x2d4035, false);
-  spawnCar(-46, -24, 0.4, 0x2d3338, true); // Forest hideout SUV
+  spawnCar('car_bridge', 'Interceptor Sedan', 12.5, 4.5, Math.PI * 0.5, 0x243b55, false); // Right near start for instant driving!
+  spawnCar('car_ave', 'City Patrol Sedan', 14.5, -18, 0, 0x243447, false);
+  spawnCar('car_suv_south', 'Tactical SUV', 21.5, 22, Math.PI, 0x3a3e42, true);
+  spawnCar('car_syndicate', 'Syndicate SUV', 63.2, -14, Math.PI * 0.96, 0x181b1f, true);
+  spawnCar('car_red', 'Crimson Coupe', 69.5, -42, Math.PI * 0.5, 0x6b201c, false);
+  spawnCar('car_green', 'Ranger Sedan', 44, 39.2, Math.PI / 2, 0x294436, false);
+  spawnCar('car_forest', 'Trail 4x4 SUV', -46, -24, 0.4, 0x2d3338, true);
+  spawnCar('car_highway', 'East Highway Interceptor', 131, -18, 0, 0x454e58, false);
+  // Parked getaway SUV inside Sub-Level 04 Underground Bunker!
+  spawnCar('car_bunker', 'Armored Bunker SUV', 46, 114, -Math.PI * 0.35, 0x1e262e, true, BUNKER_BOUNDS.floorY);
 
   // Streetlamps casting warm twilight pools
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x252a30, metalness: 0.75, roughness: 0.4 });
@@ -1161,11 +1631,19 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     lamp.add(globe);
     lamp.position.set(lx, 0.04, lz);
     group.add(lamp);
-    // Add real warm lights to a strategic subset for speed + atmosphere
+    // Register warm sodium streetlamp in virtual light pool (zero shader bloat!)
     if (idx % 2 === 0 || idx === 6) {
-      const pl = new THREE.PointLight(0xffb45c, 26, 26, 1.5);
-      pl.position.set(lx + dir * 1.28, 5.5, lz);
-      group.add(pl);
+      virtualLights.push({
+        x: lx + dir * 1.28,
+        y: 5.5,
+        z: lz,
+        color: 0xffb45c,
+        baseIntensity: 26,
+        distance: 26,
+        decay: 1.5,
+        phase: idx * 1.1,
+        flicker: false,
+      });
     }
   });
 
@@ -1189,10 +1667,17 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
   );
   ember.position.y = 0.48;
   fireGroup.add(ember);
-  const fireLight = new THREE.PointLight(0xff7722, 30, 22, 1.5);
-  fireLight.position.y = 1.15;
-  fireGroup.add(fireLight);
-  lightAnims.push({ light: fireLight, baseIntensity: 30, phase: 0, flicker: true });
+  virtualLights.push({
+    x: campfirePos.x,
+    y: campfirePos.y + 1.15,
+    z: campfirePos.z,
+    color: 0xff7722,
+    baseIntensity: 32,
+    distance: 24,
+    decay: 1.5,
+    phase: 0,
+    flicker: true,
+  });
   // Bench logs
   for (let b = 0; b < 2; b++) {
     const bench = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 2.8, 8), postMat);
@@ -1339,7 +1824,7 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
   // 7. DENSE INSTANCED DOUGLAS FIR FOREST, GRASS TUFTS & ROCKS
   // =========================================================================
   const treeCoords: { x: number; z: number; scale: number }[] = [];
-  const treeCountTarget = isSoftwareGl ? 190 : 310;
+  const treeCountTarget = isSoftwareGl ? 190 : isMobileTier ? 235 : 310;
   let attempts = 0;
   while (treeCoords.length < treeCountTarget && attempts < 2200) {
     attempts++;
@@ -1366,10 +1851,11 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     treeCoords.push({ x, z, scale: 0.78 + rng() * 0.78 });
   }
 
-  // Also sprinkle decorative pine trees along the outer northern/southern city edges
-  for (let i = 0; i < 36; i++) {
-    const x = 10 + rng() * 120;
-    const z = (rng() < 0.5 ? -1 : 1) * (95 + rng() * 52);
+  // Also sprinkle decorative pine trees along the outer northern/southern/far-east city edges
+  for (let i = 0; i < 48; i++) {
+    const x = 10 + rng() * 170;
+    const z = (rng() < 0.5 ? -1 : 1) * (148 + rng() * 44);
+    if (x > 120 && x < 144) continue;
     treeCoords.push({ x, z, scale: 0.85 + rng() * 0.55 });
   }
 
@@ -1489,9 +1975,10 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
   };
 
   const boughInst = new THREE.InstancedMesh(canopyGeo, foliageMat, tc);
-  boughInst.castShadow = !isSoftwareGl;
+  const castCanopyShadow = !isSoftwareGl && !isMobileTier;
+  boughInst.castShadow = castCanopyShadow;
   boughInst.receiveShadow = true;
-  if (!isSoftwareGl) {
+  if (castCanopyShadow) {
     boughInst.customDepthMaterial = new THREE.MeshDepthMaterial({
       depthPacking: THREE.RGBADepthPacking,
       map: textures.pineBough,
@@ -1537,9 +2024,9 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
   group.add(trunkInst, boughInst);
 
   // Wind-swaying alpha-cutout fern / tall grass tufts (crossed cards with vertex shader wind)
-  const grassCount = isSoftwareGl ? 320 : 880;
-  const gCardA = new THREE.PlaneGeometry(0.95, 0.88, 1, 2);
-  gCardA.translate(0, 0.44, 0);
+  const grassCount = isSoftwareGl ? 320 : isMobileTier ? 420 : 880;
+  const gCardA = new THREE.PlaneGeometry(isMobileTier ? 1.15 : 0.95, isMobileTier ? 0.96 : 0.88, 1, 2);
+  gCardA.translate(0, isMobileTier ? 0.48 : 0.44, 0);
   const gCardB = gCardA.clone();
   gCardB.rotateY(Math.PI / 2);
   const grassGeo = mergeGeoList([gCardA, gCardB]);
@@ -1597,7 +2084,7 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
   });
   const mistGeo = new THREE.PlaneGeometry(24, 24);
   mistGeo.rotateX(-Math.PI / 2);
-  for (let m = 0; m < (isSoftwareGl ? 8 : 16); m++) {
+  for (let m = 0; m < (isSoftwareGl ? 8 : isMobileTier ? 10 : 16); m++) {
     const mx = -95 + rng() * 94;
     const mz = -68 + rng() * 136;
     const my = groundHeightAt(mx, mz) + 0.65 + rng() * 1.6;
@@ -1781,6 +2268,52 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
         new THREE.Vector3(87, 0, -32),
       ],
     },
+    // Sub-Level 04 Underground Syndicate Bunker Crew (5 armed enemies guarding secret garage & box!)
+    {
+      pos: new THREE.Vector3(60, BUNKER_BOUNDS.floorY, 106),
+      role: 'guard',
+      zone: 'underground',
+      patrol: [
+        new THREE.Vector3(60, BUNKER_BOUNDS.floorY, 106),
+        new THREE.Vector3(74, BUNKER_BOUNDS.floorY, 106),
+      ],
+    },
+    {
+      pos: new THREE.Vector3(78, BUNKER_BOUNDS.floorY, 122),
+      role: 'heavy',
+      zone: 'underground',
+      patrol: [
+        new THREE.Vector3(78, BUNKER_BOUNDS.floorY, 122),
+        new THREE.Vector3(96, BUNKER_BOUNDS.floorY, 122),
+      ],
+    },
+    {
+      pos: new THREE.Vector3(94, BUNKER_BOUNDS.floorY, 110),
+      role: 'dealer',
+      zone: 'underground',
+      patrol: [
+        new THREE.Vector3(94, BUNKER_BOUNDS.floorY, 110),
+        new THREE.Vector3(106, BUNKER_BOUNDS.floorY, 118),
+      ],
+    },
+    {
+      pos: new THREE.Vector3(58, BUNKER_BOUNDS.floorY, 130),
+      role: 'guard',
+      zone: 'underground',
+      patrol: [
+        new THREE.Vector3(58, BUNKER_BOUNDS.floorY, 130),
+        new THREE.Vector3(80, BUNKER_BOUNDS.floorY, 132),
+      ],
+    },
+    {
+      pos: new THREE.Vector3(102, BUNKER_BOUNDS.floorY, 130),
+      role: 'dealer',
+      zone: 'underground',
+      patrol: [
+        new THREE.Vector3(102, BUNKER_BOUNDS.floorY, 130),
+        new THREE.Vector3(88, BUNKER_BOUNDS.floorY, 134),
+      ],
+    },
   ];
 
   const civilianLoops: THREE.Vector3[][] = [
@@ -1803,24 +2336,157 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
   ];
 
   const isAsphaltAt = (x: number, z: number) => {
-    if (Math.abs(x - 18) < 6.2 && Math.abs(z) < 115) return true;
-    if (Math.abs(x - 60) < 5.6 && Math.abs(z) < 110) return true;
-    if (Math.abs(z) < 5.6 && x > 12 && x < 108) return true;
-    if (Math.abs(z - 36) < 5.2 && x > -2 && x < 108) return true;
-    if (Math.abs(z - -56) < 5.2 && x > 10 && x < 108) return true;
+    if (x >= RAMP_BOUNDS.minX && x <= RAMP_BOUNDS.maxX && z >= RAMP_BOUNDS.minZ && z <= RAMP_BOUNDS.maxZ) return true;
+    if (Math.abs(x - 18) < 6.2 && Math.abs(z) < 150) return true;
+    if (Math.abs(x - 60) < 5.6 && z > -108 && z < 60) return true;
+    if (Math.abs(x - 132) < 6.2 && Math.abs(z) < 140) return true;
+    if (Math.abs(z) < 6.2 && x > 10 && x < 140) return true;
+    if (Math.abs(z - 36) < 5.2 && x > -2 && x < 140) return true;
+    if (Math.abs(z - -56) < 5.2 && x > 10 && x < 140) return true;
     return false;
   };
 
-  const getZoneLabel = (x: number, z: number) => {
+  const isUndergroundAt = (x: number, z: number, y: number) => {
+    if (
+      x >= BUNKER_BOUNDS.minX - 0.5 &&
+      x <= BUNKER_BOUNDS.maxX + 0.5 &&
+      z >= BUNKER_BOUNDS.minZ - 0.5 &&
+      z <= BUNKER_BOUNDS.maxZ + 0.5 &&
+      y < -1.8
+    ) {
+      return true;
+    }
+    if (x >= RAMP_BOUNDS.minX && x <= RAMP_BOUNDS.maxX && z >= RAMP_BOUNDS.minZ + 12 && z <= RAMP_BOUNDS.maxZ && y < -1.6) {
+      return true;
+    }
+    return false;
+  };
+
+  const walkableHeightAt = (x: number, z: number, currentY = 0): number => {
+    // 1. Bridge decks
+    if (x > -16.8 && x < 0.8 && (Math.abs(z) < 3.0 || Math.abs(z - 36) < 4.8)) {
+      return 0.32;
+    }
+    // 2. Open-cut sloped ramp descending into Sub-Level 04 Underground Bunker
+    if (x >= RAMP_BOUNDS.minX && x <= RAMP_BOUNDS.maxX && z >= RAMP_BOUNDS.minZ && z <= RAMP_BOUNDS.maxZ) {
+      return rampHeightAtZ(z);
+    }
+    // 3. Multi-level Underground Bunker vs overhead surface plaza
+    if (x >= BUNKER_BOUNDS.minX && x <= BUNKER_BOUNDS.maxX && z >= BUNKER_BOUNDS.minZ && z <= BUNKER_BOUNDS.maxZ) {
+      return currentY < -1.8 ? BUNKER_BOUNDS.floorY : 0.04;
+    }
+    // 4. Enterable buildings (surface)
+    const base = groundHeightAt(x, z);
     for (const b of buildings) {
       if (x >= b.bounds.minX && x <= b.bounds.maxX && z >= b.bounds.minZ && z <= b.bounds.maxZ) {
-        return { label: b.name, insideBuilding: b };
+        return Math.max(base, b.floorY);
       }
     }
-    if (x < -14) return { label: 'Timberline Dark Forest', insideBuilding: null };
-    if (x < 8) return { label: 'Blackwater Creek Crossing', insideBuilding: null };
-    if (x > 64 && z < -6 && z > -48) return { label: 'Syndicate Depot Yard', insideBuilding: null };
-    return { label: 'Northbridge City District', insideBuilding: null };
+    return base;
+  };
+
+  const getZoneLabel = (x: number, z: number, y = 0) => {
+    if (isUndergroundAt(x, z, y)) {
+      return { label: 'Sub-Level 04 · Underground Bunker', insideBuilding: null, underground: true };
+    }
+    if (x >= RAMP_BOUNDS.minX && x <= RAMP_BOUNDS.maxX && z >= RAMP_BOUNDS.minZ && z <= RAMP_BOUNDS.maxZ) {
+      return { label: 'Tunnel Access Ramp', insideBuilding: null, underground: y < -2.2 };
+    }
+    for (const b of buildings) {
+      if (x >= b.bounds.minX && x <= b.bounds.maxX && z >= b.bounds.minZ && z <= b.bounds.maxZ) {
+        return { label: b.name, insideBuilding: b, underground: false };
+      }
+    }
+    if (x < -14) return { label: 'Timberline Dark Forest', insideBuilding: null, underground: false };
+    if (x < 8) return { label: 'Blackwater Creek Crossing', insideBuilding: null, underground: false };
+    if (x > 118) return { label: 'East Highway Outskirts', insideBuilding: null, underground: false };
+    if (x > 64 && z < -6 && z > -48) return { label: 'Syndicate Depot Yard', insideBuilding: null, underground: false };
+    return { label: 'Northbridge City District', insideBuilding: null, underground: false };
+  };
+
+  // Fixed hardware pool of ONLY 3 dynamic PointLights (Unity/Unreal Forward+ style light culling)
+  const POOL_SIZE = 3;
+  const lightPool: { light: THREE.PointLight; assigned: VirtualPointLight | null }[] = [];
+  for (let i = 0; i < POOL_SIZE; i++) {
+    const pl = new THREE.PointLight(0xffb45c, 0, 26, 1.5);
+    group.add(pl);
+    lightPool.push({ light: pl, assigned: null });
+  }
+  let lampFactor = 1.0;
+  let lightCullTimer = 0;
+  let lastCullX = 99999;
+  let lastCullZ = 99999;
+  const pickedIdx = new Int32Array(POOL_SIZE);
+  const pickedDist = new Float32Array(POOL_SIZE);
+
+  // Freeze matrices for all static world meshes (huge CPU speedup every frame!)
+  const dynamicSet = new Set<THREE.Object3D>([ember]);
+  for (const mp of mistPlanes) dynamicSet.add(mp.mesh);
+  for (const b of buildings) {
+    for (const leaf of b.doorLeaves) dynamicSet.add(leaf.pivot);
+  }
+  // Keep every drivable vehicle hierarchy dynamic so steering, wheels & suspension animate cleanly!
+  for (const v of vehicles) {
+    v.root.traverse((o) => dynamicSet.add(o));
+  }
+  for (const p of lightPool) dynamicSet.add(p.light);
+  group.traverse((obj) => {
+    if (!dynamicSet.has(obj)) {
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+    }
+  });
+  group.updateMatrixWorld(true);
+
+  const reassignLightPool = (px: number, pz: number) => {
+    for (let k = 0; k < POOL_SIZE; k++) {
+      pickedIdx[k] = -1;
+      pickedDist[k] = Infinity;
+    }
+    for (let i = 0; i < virtualLights.length; i++) {
+      const vl = virtualLights[i];
+      const dx = vl.x - px;
+      const dz = vl.z - pz;
+      const d2 = dx * dx + dz * dz;
+      for (let k = 0; k < POOL_SIZE; k++) {
+        if (d2 < pickedDist[k]) {
+          for (let s = POOL_SIZE - 1; s > k; s--) {
+            pickedDist[s] = pickedDist[s - 1];
+            pickedIdx[s] = pickedIdx[s - 1];
+          }
+          pickedDist[k] = d2;
+          pickedIdx[k] = i;
+          break;
+        }
+      }
+    }
+    for (let k = 0; k < POOL_SIZE; k++) {
+      const slot = lightPool[k];
+      const vi = pickedIdx[k];
+      if (vi >= 0) {
+        const vl = virtualLights[vi];
+        slot.assigned = vl;
+        slot.light.position.set(vl.x, vl.y, vl.z);
+        slot.light.color.setHex(vl.color);
+        slot.light.distance = vl.distance;
+        slot.light.decay = vl.decay;
+        slot.light.intensity = vl.baseIntensity * lampFactor;
+      } else {
+        slot.assigned = null;
+        slot.light.intensity = 0;
+      }
+    }
+  };
+  reassignLightPool(-4, 2);
+
+  const setLampFactor = (factor: number) => {
+    lampFactor = factor;
+    for (let k = 0; k < POOL_SIZE; k++) {
+      const slot = lightPool[k];
+      if (slot.assigned) {
+        slot.light.intensity = slot.assigned.baseIntensity * lampFactor;
+      }
+    }
   };
 
   const update = (time: number, dt: number, playerPos: THREE.Vector3) => {
@@ -1829,28 +2495,47 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     // Flowing creek normal ripples
     textures.waterNormal.offset.y = -time * 0.075;
     textures.waterNormal.offset.x = Math.sin(time * 0.32) * 0.06;
-    // Gentle ground mist drift over dark forest & creek
-    for (const mp of mistPlanes) {
+
+    // Gentle ground mist drift (skip opacity churn for distant planes)
+    for (let i = 0; i < mistPlanes.length; i++) {
+      const mp = mistPlanes[i];
+      const mdx = mp.baseX - playerPos.x;
+      const mdz = mp.baseZ - playerPos.z;
+      if (mdx * mdx + mdz * mdz > 7600) continue;
       mp.mesh.position.x = mp.baseX + Math.sin(time * 0.14 * mp.speed + mp.phase) * 5.2;
       mp.mesh.position.z = mp.baseZ + Math.cos(time * 0.1 * mp.speed + mp.phase) * 3.4;
       (mp.mesh.material as THREE.MeshBasicMaterial).opacity =
         mp.baseOpacity * (0.85 + Math.sin(time * 0.35 + mp.phase) * 0.15);
     }
 
-    // Flicker campfire & industrial lights subtly
-    for (const la of lightAnims) {
-      if (la.flicker) {
+    // Re-cull closest 3 virtual lights when player moves > 1.2m or every 0.25s
+    lightCullTimer += dt;
+    const pdx = playerPos.x - lastCullX;
+    const pdz = playerPos.z - lastCullZ;
+    if (lightCullTimer > 0.25 || pdx * pdx + pdz * pdz > 1.44) {
+      lightCullTimer = 0;
+      lastCullX = playerPos.x;
+      lastCullZ = playerPos.z;
+      reassignLightPool(playerPos.x, playerPos.z);
+    }
+
+    // Flicker only active pooled lights
+    for (let k = 0; k < POOL_SIZE; k++) {
+      const slot = lightPool[k];
+      const vl = slot.assigned;
+      if (vl && vl.flicker) {
         const flick =
-          Math.sin(time * 9.5 + la.phase) * 0.14 +
-          Math.sin(time * 19.3 + la.phase * 2.1) * 0.08;
-        la.light.intensity = la.baseIntensity * (1 + flick);
+          Math.sin(time * 9.5 + vl.phase) * 0.14 +
+          Math.sin(time * 19.3 + vl.phase * 2.1) * 0.08;
+        slot.light.intensity = vl.baseIntensity * lampFactor * (1 + flick);
       }
     }
     ember.scale.y = 0.85 + Math.sin(time * 11) * 0.2;
     ember.rotation.y = time * 1.4;
 
-    // Fade building roof smoothly when player enters so 3rd-person interior view is unobstructed!
-    for (const b of buildings) {
+    // Fade building roofs & swing doors (skip math once settled!)
+    for (let bi = 0; bi < buildings.length; bi++) {
+      const b = buildings[bi];
       const inside =
         playerPos.x >= b.bounds.minX + 0.1 &&
         playerPos.x <= b.bounds.maxX - 0.1 &&
@@ -1858,17 +2543,27 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
         playerPos.z <= b.bounds.maxZ - 0.1 &&
         playerPos.y < b.floorY + 3.8;
       const targetOpacity = inside ? 0.08 : 1.0;
-      for (const m of b.roofMaterials) {
-        m.opacity = THREE.MathUtils.damp(m.opacity, targetOpacity, 10, dt);
-        m.depthWrite = m.opacity > 0.5;
+      const firstOp = b.roofMaterials[0].opacity;
+      if (Math.abs(firstOp - targetOpacity) > 0.005) {
+        const nextOp = THREE.MathUtils.damp(firstOp, targetOpacity, 10, dt);
+        const finalOp = Math.abs(nextOp - targetOpacity) <= 0.005 ? targetOpacity : nextOp;
+        const dw = finalOp > 0.5;
+        for (let mi = 0; mi < b.roofMaterials.length; mi++) {
+          const m = b.roofMaterials[mi];
+          m.opacity = finalOp;
+          m.depthWrite = dw;
+        }
+        b.roofGroup.visible = finalOp > 0.1;
       }
-      b.roofGroup.visible = b.roofMaterials[0].opacity > 0.1;
 
-      // Smooth swing doors
-      for (const leaf of b.doorLeaves) {
+      for (let li = 0; li < b.doorLeaves.length; li++) {
+        const leaf = b.doorLeaves[li];
         const goal = leaf.isOpen ? leaf.openRot : leaf.closedRot;
-        leaf.currentRot = THREE.MathUtils.damp(leaf.currentRot, goal, 9, dt);
-        leaf.pivot.rotation.y = leaf.currentRot;
+        if (Math.abs(leaf.currentRot - goal) > 0.002) {
+          const nextRot = THREE.MathUtils.damp(leaf.currentRot, goal, 9, dt);
+          leaf.currentRot = Math.abs(nextRot - goal) <= 0.002 ? goal : nextRot;
+          leaf.pivot.rotation.y = leaf.currentRot;
+        }
       }
     }
   };
@@ -1877,6 +2572,7 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     group,
     colliders,
     buildings,
+    vehicles,
     lightAnims,
     campfirePos,
     supplierPath,
@@ -1886,8 +2582,11 @@ export function buildWorld(textures: ProceduralTexturePack, isSoftwareGl: boolea
     deerHomes,
     wolfHomes,
     groundHeightAt,
+    walkableHeightAt,
+    isUndergroundAt,
     isAsphaltAt,
     getZoneLabel,
+    setLampFactor,
     update,
     minimapRects,
   };

@@ -6,6 +6,7 @@ import { RotateCcw } from 'lucide-react';
 import { animateHumanRig, createHumanRig } from '../game/characters';
 import { TIME_OF_DAY_PRESETS, TimeOfDayPreset } from '../game/gameConfig';
 import { loadModelBinary } from '../game/modStorage';
+import { applySettledGltfTransform, prepareAndSettleGltf } from '../game/gltfNormalize';
 import { buildSceneObjectMesh, SceneObjectRecord } from '../game/sceneObjects';
 import { createProceduralTextures } from '../game/textures';
 import { CharacterGender, CustomModelRecord, DressCodeId } from '../game/types';
@@ -60,7 +61,13 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     const w = Math.max(120, el.clientWidth || 320);
     const h = Math.max(120, el.clientHeight || 240);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'low-power' });
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'low-power' });
+    } catch {
+      setErrorText('3D preview unavailable on this device.');
+      return;
+    }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(w, h);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -72,9 +79,13 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     const scene = new THREE.Scene();
     const spec = TIME_OF_DAY_PRESETS[timeOfDay];
     scene.background = new THREE.Color(spec.skyColor);
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    } catch {
+      // Fallback gracefully to direct lights if PMREM is unsupported
+    }
 
     const camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 150);
 
@@ -120,18 +131,23 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
             (gltf) => {
               if (disposed) return;
               const root = gltf.scene;
-              const box = new THREE.Box3().setFromObject(root);
-              const size = new THREE.Vector3();
-              box.getSize(size);
-              const baseScale = size.y > 0.01 ? 1.8 / size.y : 1;
-              const s = baseScale * customModel.scale;
-              root.scale.setScalar(s);
-              root.position.y = -box.min.y * s + customModel.yOffset;
-              root.rotation.y = (customModel.yawOffsetDeg * Math.PI) / 180;
+              const settled = prepareAndSettleGltf(root, 1.8, {
+                castShadow: false,
+                maxAnisotropy: 4,
+              });
+              applySettledGltfTransform(
+                root,
+                settled,
+                customModel.scale,
+                customModel.yOffset,
+                customModel.yawOffsetDeg
+              );
               stage.add(root);
               if (gltf.animations.length > 0) {
                 mixer = new THREE.AnimationMixer(root);
-                mixer.clipAction(gltf.animations[0]).play();
+                const idleClip =
+                  gltf.animations.find((c) => /idle|breath|stand/i.test(c.name)) ?? gltf.animations[0];
+                mixer.clipAction(idleClip).play();
               }
             },
             () => {
@@ -368,6 +384,11 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
         }
       });
       renderer.dispose();
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // ignore
+      }
     };
   }, [subject, gender, dressCode, customModel, timeOfDay, customCode, sceneObject]);
 

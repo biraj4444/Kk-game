@@ -1,9 +1,16 @@
-import React, { useRef } from 'react';
+import React from 'react';
 import {
+  Bomb,
+  Car,
+  Coins,
   Crosshair,
   Eye,
   Footprints,
+  HeartPulse,
+  LogOut,
+  Megaphone,
   Moon,
+  Package,
   Pause,
   RotateCw,
   Shield,
@@ -18,7 +25,7 @@ import { Minimap } from './Minimap';
 
 interface GameHudProps {
   hud: HudSnapshot;
-  minimapRects: { x: number; z: number; w: number; d: number; kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' }[];
+  minimapRects: { x: number; z: number; w: number; d: number; kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' | 'underground' }[];
   onJoystick: (x: number, y: number) => void;
   onLookDelta: (dx: number, dy: number) => void;
   onFireHeld: (active: boolean) => void;
@@ -33,6 +40,13 @@ interface GameHudProps {
   onToggleMute: () => void;
   onToggleCameraMode: () => void;
   onCycleTimeOfDay: () => void;
+  onUseMedkit: () => void;
+  onThrowGrenade: () => void;
+  onVehicleGas: (active: boolean) => void;
+  onVehicleBrake: (active: boolean) => void;
+  onVehicleHandbrake: (active: boolean) => void;
+  onVehicleHorn: () => void;
+  onExitVehicle: () => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -52,39 +66,22 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onToggleCameraMode,
   onCycleTimeOfDay,
+  onUseMedkit,
+  onThrowGrenade,
+  onVehicleGas,
+  onVehicleBrake,
+  onVehicleHandbrake,
+  onVehicleHorn,
+  onExitVehicle,
 }) => {
-  const lookRef = useRef<{ id: number; x: number; y: number } | null>(null);
   const activeW = WEAPONS[hud.weapon];
-  const isSniperScoped = hud.isAds && activeW.hasScope;
+  const activeSight = hud.isAds && !hud.inVehicle ? activeW.sightType : null;
 
   const bearingDeg = Math.round((hud.objectiveBearing * 180) / Math.PI);
   const compassOffset = Math.max(-90, Math.min(90, bearingDeg));
 
-  const onTouchPadDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'mouse') return; // Mouse look is handled directly on canvas
-    lookRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  };
-  const onTouchPadMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!lookRef.current || lookRef.current.id !== e.pointerId) return;
-    onLookDelta(e.clientX - lookRef.current.x, e.clientY - lookRef.current.y);
-    lookRef.current.x = e.clientX;
-    lookRef.current.y = e.clientY;
-  };
-  const onTouchPadUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (lookRef.current && lookRef.current.id === e.pointerId) lookRef.current = null;
-  };
-
   return (
     <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
-      {/* Right-half invisible touch look surface for mobile/touch users */}
-      <div
-        className="pointer-events-auto fixed inset-y-0 right-0 w-1/2 md:hidden"
-        onPointerDown={onTouchPadDown}
-        onPointerMove={onTouchPadMove}
-        onPointerUp={onTouchPadUp}
-        onPointerCancel={onTouchPadUp}
-      />
 
       {/* Red damage edge flash */}
       {hud.damageFlash > 0.02 && (
@@ -97,21 +94,152 @@ export const GameHud: React.FC<GameHudProps> = ({
         />
       )}
 
-      {/* Full M24 Sniper Scope Reticle Overlay */}
-      {isSniperScoped && (
+      {/* Authentic Weapon-Specific Optical Sights / Scopes on ADS */}
+      {activeSight === 'sniper' && (
         <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
           <div
-            className="h-[min(78vw,78vh)] w-[min(78vw,78vh)] rounded-full border-2 border-slate-300/60"
-            style={{ boxShadow: '0 0 0 100vmax rgba(4, 7, 10, 0.94)' }}
-          />
-          <div className="fixed h-px w-[min(74vw,74vh)] bg-slate-200/75" />
-          <div className="fixed h-[min(74vw,74vh)] w-px bg-slate-200/75" />
-          <div className="fixed h-2 w-2 rounded-full bg-amber-400" />
+            className="relative h-[min(86vw,86vh)] w-[min(86vw,86vh)] rounded-full border-[6px] border-[#0a0d11]"
+            style={{
+              boxShadow:
+                '0 0 0 100vmax rgba(3, 5, 8, 0.96), inset 0 0 42px 10px rgba(0, 0, 0, 0.85), inset 0 0 6px 2px rgba(130, 175, 210, 0.22)',
+              background:
+                'radial-gradient(circle at 38% 34%, rgba(165, 205, 235, 0.06) 0%, rgba(10, 16, 22, 0.01) 52%, rgba(2, 4, 8, 0.42) 100%)',
+            }}
+          >
+            {/* Outer beveled optic ring */}
+            <div className="absolute inset-0 rounded-full border border-slate-400/25" />
+
+            {/* Precision Mil-Dot Duplex SVG Reticle */}
+            <svg viewBox="0 0 400 400" className="h-full w-full">
+              {/* Heavy outer duplex posts */}
+              <line x1="0" y1="200" x2="96" y2="200" stroke="#080b0f" strokeWidth="6.5" />
+              <line x1="304" y1="200" x2="400" y2="200" stroke="#080b0f" strokeWidth="6.5" />
+              <line x1="200" y1="0" x2="200" y2="96" stroke="#080b0f" strokeWidth="6.5" />
+              <line x1="200" y1="304" x2="200" y2="400" stroke="#080b0f" strokeWidth="6.5" />
+
+              {/* Inner fine etched crosshairs */}
+              <line x1="96" y1="200" x2="304" y2="200" stroke="rgba(12,16,22,0.88)" strokeWidth="1.25" />
+              <line x1="200" y1="96" x2="200" y2="304" stroke="rgba(12,16,22,0.88)" strokeWidth="1.25" />
+              <line x1="96" y1="200" x2="304" y2="200" stroke="rgba(226,232,240,0.42)" strokeWidth="0.6" />
+              <line x1="200" y1="96" x2="200" y2="304" stroke="rgba(226,232,240,0.42)" strokeWidth="0.6" />
+
+              {/* Horizontal windage mil-dots & ticks */}
+              {[120, 140, 160, 180, 220, 240, 260, 280].map((x) => (
+                <g key={x}>
+                  <line x1={x} y1="194" x2={x} y2="206" stroke="rgba(226,232,240,0.65)" strokeWidth="1.1" />
+                  <circle cx={x} cy="200" r="1.4" fill="rgba(241,245,249,0.75)" />
+                </g>
+              ))}
+
+              {/* Vertical elevation/BDC drop stadia ticks */}
+              {[140, 160, 180, 220, 240, 260, 280].map((y, idx) => {
+                const w = y > 200 ? 6 + (idx - 2) * 3.5 : 5;
+                return (
+                  <g key={y}>
+                    <line
+                      x1={200 - w}
+                      y1={y}
+                      x2={200 + w}
+                      y2={y}
+                      stroke="rgba(226,232,240,0.7)"
+                      strokeWidth="1.2"
+                    />
+                    <circle cx="200" cy={y} r="1.4" fill="rgba(241,245,249,0.78)" />
+                  </g>
+                );
+              })}
+
+              {/* Rangefinder drop labels */}
+              <text x="215" y="223" fill="rgba(226,232,240,0.62)" fontSize="8" fontFamily="monospace">2</text>
+              <text x="219" y="243" fill="rgba(226,232,240,0.62)" fontSize="8" fontFamily="monospace">4</text>
+              <text x="223" y="263" fill="rgba(226,232,240,0.62)" fontSize="8" fontFamily="monospace">6</text>
+              <text x="226" y="283" fill="rgba(226,232,240,0.62)" fontSize="8" fontFamily="monospace">8</text>
+
+              {/* Subtle inner hold ring */}
+              <circle cx="200" cy="200" r="16" fill="none" stroke="rgba(239,68,68,0.35)" strokeWidth="1" />
+              {/* Illuminated red center dot */}
+              <circle cx="200" cy="200" r="2.6" fill="#ef4444" />
+              <circle cx="200" cy="200" r="1.1" fill="#fecaca" />
+            </svg>
+
+            {/* Optic Magnification Stamp */}
+            <div className="absolute bottom-[9%] left-1/2 -translate-x-1/2 rounded bg-black/55 px-2.5 py-0.5 font-mono-num text-[10px] font-bold tracking-widest text-slate-300/85">
+              8× · M24
+            </div>
+          </div>
         </div>
       )}
 
-      {/* Center dynamic crosshair (hidden when sniper scope active) */}
-      {!isSniperScoped && (
+      {activeSight === 'reflex' && (
+        <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
+          <div className="relative h-[min(28vh,188px)] w-[min(40vw,268px)]">
+            {/* Hooded holographic aluminum housing */}
+            <div
+              className="absolute inset-0 rounded-xl border-[5px] border-[#181e26]/95"
+              style={{
+                boxShadow:
+                  'inset 0 0 0 2px rgba(148,163,184,0.22), inset 0 0 28px rgba(16, 26, 36, 0.42), 0 0 0 1px rgba(0,0,0,0.9)',
+                background: 'linear-gradient(155deg, rgba(160,210,240,0.06) 0%, rgba(15,23,32,0.01) 60%)',
+              }}
+            />
+            {/* Top hood notch & mounting ears */}
+            <div className="absolute -bottom-2.5 left-1/2 h-3 w-24 -translate-x-1/2 rounded-b bg-[#12171d] border border-slate-700/40" />
+            <div className="absolute -left-1.5 top-1/2 h-14 w-2 -translate-y-1/2 rounded-l bg-[#141920]" />
+            <div className="absolute -right-1.5 top-1/2 h-14 w-2 -translate-y-1/2 rounded-r bg-[#141920]" />
+            {/* Crisp red EOTech holographic ring + dot */}
+            <svg viewBox="0 0 120 120" className="absolute left-1/2 top-1/2 h-24 w-24 -translate-x-1/2 -translate-y-1/2">
+              <circle cx="60" cy="60" r="22" fill="none" stroke="rgba(239,68,68,0.88)" strokeWidth="1.9" />
+              <line x1="60" y1="33" x2="60" y2="41" stroke="#ef4444" strokeWidth="1.8" />
+              <line x1="60" y1="79" x2="60" y2="87" stroke="#ef4444" strokeWidth="1.8" />
+              <line x1="33" y1="60" x2="41" y2="60" stroke="#ef4444" strokeWidth="1.8" />
+              <line x1="79" y1="60" x2="87" y2="60" stroke="#ef4444" strokeWidth="1.8" />
+              <circle cx="60" cy="60" r="2.3" fill="#ff3b30" />
+              <circle cx="60" cy="60" r="0.9" fill="#ffe4e6" />
+              <circle cx="60" cy="67.5" r="1.1" fill="rgba(239,68,68,0.75)" />
+            </svg>
+          </div>
+        </div>
+      )}
+
+      {activeSight === 'ghost' && (
+        <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
+          <div className="relative h-44 w-44">
+            {/* Ghost-ring machined rear aperture */}
+            <div
+              className="absolute left-1/2 top-1/2 h-28 w-28 -translate-x-1/2 -translate-y-1/2 rounded-full border-[10px] border-[#15191f]/90"
+              style={{
+                boxShadow: 'inset 0 0 0 1px rgba(148,163,184,0.28), 0 0 0 1px rgba(0,0,0,0.85)',
+              }}
+            />
+            {/* Side protective wing posts */}
+            <div className="absolute left-2 top-1/2 h-2.5 w-6 -translate-y-1/2 rounded-sm bg-[#15191f]/92 border border-slate-600/30" />
+            <div className="absolute right-2 top-1/2 h-2.5 w-6 -translate-y-1/2 rounded-sm bg-[#15191f]/92 border border-slate-600/30" />
+            <span className="absolute left-3.5 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-emerald-400/90" />
+            <span className="absolute right-3.5 top-1/2 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-emerald-400/90" />
+            {/* Front iron blade + bright fiber-optic bead */}
+            <div className="absolute bottom-6 left-1/2 h-14 w-2 -translate-x-1/2 rounded-t bg-[#111419]/95" />
+            <span className="absolute left-1/2 top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-400 ring-2 ring-amber-200/45" />
+          </div>
+        </div>
+      )}
+
+      {activeSight === 'iron' && (
+        <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
+          <div className="relative h-28 w-44">
+            {/* Rear notched pistol iron sight */}
+            <div className="absolute bottom-5 left-7 h-9 w-10 rounded-t bg-[#14181e]/92 border-t border-slate-500/30" />
+            <div className="absolute bottom-5 right-7 h-9 w-10 rounded-t bg-[#14181e]/92 border-t border-slate-500/30" />
+            <span className="absolute bottom-8 left-[43px] h-2 w-2 rounded-full bg-emerald-400/90" />
+            <span className="absolute bottom-8 right-[43px] h-2 w-2 rounded-full bg-emerald-400/90" />
+            {/* Center front post & crisp tritium dot */}
+            <div className="absolute bottom-5 left-1/2 h-11 w-2.5 -translate-x-1/2 rounded-t-sm bg-[#101318]/95 border-t border-slate-400/35" />
+            <span className="absolute left-1/2 top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 ring-1 ring-amber-100/60" />
+          </div>
+        </div>
+      )}
+
+      {/* Center dynamic crosshair (hip-fire only — hidden during ADS sights/scopes and driving) */}
+      {!hud.isAds && !hud.inVehicle && (
         <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
           <div className="relative h-12 w-12">
             <span
@@ -131,27 +259,29 @@ export const GameHud: React.FC<GameHudProps> = ({
               style={{ transform: `translate(${hud.crosshairSpread}px, -50%)` }}
             />
             <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-400" />
-
-            {/* Crisp Hitmarker X */}
-            {hud.hitMarker > 0.05 && (
-              <svg
-                viewBox="0 0 32 32"
-                className="absolute inset-0 h-full w-full"
-                style={{ opacity: hud.hitMarker }}
-              >
-                <g
-                  stroke={hud.hitMarkerKill ? '#ef4444' : '#f8fafc'}
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                >
-                  <line x1="7" y1="7" x2="12" y2="12" />
-                  <line x1="25" y1="7" x2="20" y2="12" />
-                  <line x1="7" y1="25" x2="12" y2="20" />
-                  <line x1="25" y1="25" x2="20" y2="20" />
-                </g>
-              </svg>
-            )}
           </div>
+        </div>
+      )}
+
+      {/* Always-available Crisp Hitmarker X (visible in hip-fire and inside ADS sights/scope) */}
+      {hud.hitMarker > 0.05 && (
+        <div className="pointer-events-none fixed inset-0 flex items-center justify-center">
+          <svg
+            viewBox="0 0 32 32"
+            className="h-11 w-11"
+            style={{ opacity: hud.hitMarker }}
+          >
+            <g
+              stroke={hud.hitMarkerKill ? '#ef4444' : '#f8fafc'}
+              strokeWidth="2.4"
+              strokeLinecap="round"
+            >
+              <line x1="6" y1="6" x2="12" y2="12" />
+              <line x1="26" y1="6" x2="20" y2="12" />
+              <line x1="6" y1="26" x2="12" y2="20" />
+              <line x1="26" y1="26" x2="20" y2="20" />
+            </g>
+          </svg>
         </div>
       )}
 
@@ -197,13 +327,45 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
 
-        <div className="px-1 text-xs font-medium text-slate-200/90 drop-shadow">
+        <div className="px-1 text-xs font-medium text-slate-200/90 drop-shadow [@media(max-height:500px)]:text-[10px]">
           <span>{hud.zoneName}</span>
           {hud.isCrouching && (
             <>
               <span className="mx-1.5 text-slate-400">·</span>
               <span className="text-amber-300">Stealth</span>
             </>
+          )}
+        </div>
+
+        {/* Compact Level, Coins & Protected Boxes strip */}
+        <div className="flex items-center gap-1.5 text-[10px] font-bold">
+          <span
+            className="rounded border border-sky-400/35 px-1.5 py-0.5 font-mono-num text-sky-200"
+            style={{ background: 'rgba(10, 14, 18, 0.72)' }}
+          >
+            L{hud.level}
+          </span>
+          <span
+            className="flex items-center gap-1 rounded border border-amber-400/35 px-1.5 py-0.5 font-mono-num text-amber-200"
+            style={{ background: 'rgba(10, 14, 18, 0.72)' }}
+          >
+            <Coins className="h-3 w-3 text-amber-400" />
+            {hud.coins}
+          </span>
+          <span
+            className="flex items-center gap-1 rounded border border-emerald-400/35 px-1.5 py-0.5 font-mono-num text-emerald-200"
+            style={{ background: 'rgba(10, 14, 18, 0.72)' }}
+          >
+            <Package className="h-3 w-3 text-emerald-400" />
+            {hud.boxesCollected}/{hud.boxesTotal}
+          </span>
+          {hud.isUnderground && (
+            <span
+              className="rounded border border-amber-400/55 px-1.5 py-0.5 tracking-wider text-amber-300"
+              style={{ background: 'rgba(24, 18, 8, 0.85)' }}
+            >
+              UNDERGROUND
+            </span>
           )}
         </div>
       </div>
@@ -353,145 +515,285 @@ export const GameHud: React.FC<GameHudProps> = ({
         <FreehandJoystick onChange={onJoystick} />
       </div>
 
-      {/* BOTTOM CENTER: Compact Weapon Arsenal Selector (1–4) */}
-      <div className="pointer-events-auto fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-white/12 p-1 sm:gap-1.5 [@media(max-height:500px)]:bottom-3" style={{ background: 'rgba(10, 14, 18, 0.72)' }}>
-        {WEAPON_ORDER.map((wid) => {
-          const w = WEAPONS[wid];
-          const active = hud.weapon === wid;
-          return (
-            <button
-              key={wid}
-              type="button"
-              onClick={() => onSelectWeapon(wid)}
-              className={`flex flex-col items-center rounded-md px-2 py-1 transition-colors whitespace-nowrap shrink-0 sm:px-3 sm:py-1.5 ${
-                active
-                  ? 'bg-[#e28d34] text-[#0c1014]'
-                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
-              }`}
-            >
-              <span className="text-[10px] font-bold leading-none sm:text-[11px]">
-                {w.slot}. {w.shortLabel}
-              </span>
-              <span className={`font-mono-num mt-0.5 hidden text-[10px] leading-none sm:block ${active ? 'text-[#1c130a]' : 'text-slate-400'}`}>
-                {hud.ammoInMag[wid]}/{hud.ammoReserve[wid]}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
-      {/* BOTTOM RIGHT: Circular Combat Actions + Ammo Readout */}
-      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] flex flex-col items-end gap-1.5 [@media(max-height:500px)]:bottom-3">
-        {/* Ammo / Reload Indicator */}
+      {/* BOTTOM CENTER: Weapon Arsenal (on foot) OR Speedometer Pill (in vehicle) */}
+      {hud.inVehicle ? (
         <div
-          className="flex items-baseline gap-1.5 rounded-lg border border-white/12 px-3 py-1"
-          style={{ background: 'rgba(10, 14, 18, 0.74)' }}
+          className="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-sky-400/40 px-4 py-1.5 [@media(max-height:500px)]:bottom-3"
+          style={{ background: 'rgba(10, 14, 18, 0.82)' }}
         >
-          <span className="font-mono-num text-xl font-bold leading-none text-white">
-            {hud.ammoInMag[hud.weapon]}
-          </span>
-          <span className="font-mono-num text-xs text-slate-400">
-            / {hud.ammoReserve[hud.weapon]}
-          </span>
-          <span className="ml-1.5 text-[11px] font-semibold text-amber-300">
-            {hud.reloading ? `Reload ${Math.round(hud.reloadProgress * 100)}%` : activeW.shortLabel}
+          <Car className="h-4 w-4 shrink-0 text-sky-400" />
+          <div className="flex items-baseline gap-1">
+            <span className="font-mono-num text-2xl font-extrabold leading-none text-white">
+              {hud.vehicleSpeedKmh}
+            </span>
+            <span className="text-[10px] font-bold tracking-wider text-sky-300">KM/H</span>
+          </div>
+          <span className="h-4 w-px bg-white/15" />
+          <span className="max-w-[140px] truncate text-xs font-semibold text-slate-200">
+            {hud.vehicleName ?? 'Vehicle'}
           </span>
         </div>
+      ) : (
+        <div className="pointer-events-auto fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-lg border border-white/12 p-1 sm:gap-1.5 [@media(max-height:500px)]:bottom-3" style={{ background: 'rgba(10, 14, 18, 0.72)' }}>
+          {WEAPON_ORDER.map((wid) => {
+            const w = WEAPONS[wid];
+            const active = hud.weapon === wid;
+            return (
+              <button
+                key={wid}
+                type="button"
+                onClick={() => onSelectWeapon(wid)}
+                className={`flex flex-col items-center rounded-md px-2 py-1 transition-colors whitespace-nowrap shrink-0 sm:px-3 sm:py-1.5 ${
+                  active
+                    ? 'bg-[#e28d34] text-[#0c1014]'
+                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <span className="text-[10px] font-bold leading-none sm:text-[11px]">
+                  {w.slot}. {w.shortLabel}
+                </span>
+                <span className={`font-mono-num mt-0.5 hidden text-[10px] leading-none sm:block ${active ? 'text-[#1c130a]' : 'text-slate-400'}`}>
+                  {hud.ammoInMag[wid]}/{hud.ammoReserve[wid]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
-        {/* Circular action cluster */}
-        <div className="pointer-events-auto flex items-end gap-2">
-          <div className="flex flex-col gap-2">
+      {/* BOTTOM RIGHT: Driving Controls (in vehicle) OR Combat Actions (on foot) */}
+      {hud.inVehicle ? (
+        <div className="pointer-events-auto fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] flex items-end gap-2 [@media(max-height:500px)]:bottom-3">
+          <div className="flex flex-col gap-1.5 sm:gap-2">
             <button
               type="button"
-              onClick={onToggleSprint}
-              aria-label="Toggle sprint"
-              className={`flex h-11 w-11 items-center justify-center rounded-full border text-[10px] font-bold transition-colors ${
-                hud.isSprinting
-                  ? 'border-amber-400 bg-amber-500/30 text-amber-200'
-                  : 'border-white/20 bg-[#0c1218]/78 text-slate-200'
-              }`}
+              onClick={onExitVehicle}
+              aria-label="Exit vehicle"
+              title="Exit Vehicle (F / E)"
+              className="flex h-11 w-11 flex-col items-center justify-center rounded-full border border-amber-400/60 bg-[#2a1812]/88 text-[9px] font-bold text-amber-200 active:bg-amber-500/35 sm:h-12 sm:w-12"
             >
-              RUN
+              <LogOut className="h-4 w-4" />
+              <span className="leading-none">EXIT</span>
             </button>
             <button
               type="button"
-              onClick={onToggleCrouch}
-              aria-label="Toggle stealth crouch"
-              className={`flex h-11 w-11 items-center justify-center rounded-full border text-[10px] font-bold transition-colors ${
-                hud.isCrouching
-                  ? 'border-amber-400 bg-amber-500/30 text-amber-200'
-                  : 'border-white/20 bg-[#0c1218]/78 text-slate-200'
-              }`}
+              onClick={onVehicleHorn}
+              aria-label="Honk horn"
+              title="Horn (H)"
+              className="flex h-11 w-11 flex-col items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/85 text-[9px] font-bold text-slate-200 active:bg-sky-500/30 sm:h-12 sm:w-12"
             >
-              LOW
+              <Megaphone className="h-4 w-4" />
+              <span className="leading-none">HORN</span>
             </button>
           </div>
 
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={onReload}
-              aria-label="Reload weapon"
-              className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/78 text-slate-200 active:bg-white/20"
-            >
-              <RotateCw className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={onInteractOrMelee}
-              aria-label="Attack or interact"
-              className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/78 text-[10px] font-bold text-slate-200 active:bg-amber-500/30"
-            >
-              HIT
-            </button>
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                onAdsChange(!hud.isAds);
-              }}
-              aria-label="Toggle aim scope"
-              className={`flex h-12 w-12 items-center justify-center rounded-full border transition-colors ${
-                hud.isAds
-                  ? 'border-amber-400 bg-amber-500/30 text-amber-200'
-                  : 'border-white/20 bg-[#0c1218]/78 text-slate-100'
-              }`}
-            >
-              <Crosshair className="h-5 w-5" />
-            </button>
-            <button
-              type="button"
-              onClick={onJump}
-              aria-label="Jump"
-              className="flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/78 text-[10px] font-bold text-slate-100 active:bg-white/20"
-            >
-              JUMP
-            </button>
-          </div>
-
-          {/* Primary Fire Button */}
           <button
             type="button"
             onPointerDown={(e) => {
               e.stopPropagation();
               e.currentTarget.setPointerCapture(e.pointerId);
-              onFireHeld(true);
+              onVehicleHandbrake(true);
             }}
             onPointerUp={(e) => {
               e.stopPropagation();
-              onFireHeld(false);
+              onVehicleHandbrake(false);
             }}
-            onPointerCancel={() => onFireHeld(false)}
-            aria-label="Fire weapon"
-            className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-amber-300/80 bg-[#e28d34]/90 text-xs font-extrabold tracking-wide text-[#0c1014] shadow-lg active:scale-95 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14"
+            onPointerCancel={() => onVehicleHandbrake(false)}
+            aria-label="Handbrake drift"
+            className="flex h-12 w-12 items-center justify-center rounded-full border border-sky-400/65 bg-sky-950/80 text-[10px] font-extrabold text-sky-200 active:scale-95 active:bg-sky-500/40 sm:h-14 sm:w-14"
           >
-            FIRE
+            DRIFT
+          </button>
+
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              onVehicleBrake(true);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              onVehicleBrake(false);
+            }}
+            onPointerCancel={() => onVehicleBrake(false)}
+            aria-label="Brake or reverse"
+            className="flex h-14 w-14 flex-col items-center justify-center rounded-xl border-2 border-red-400/75 bg-red-950/82 text-[11px] font-extrabold tracking-wide text-red-200 active:scale-95 active:bg-red-600/50 sm:h-16 sm:w-16"
+          >
+            <span>BRK</span>
+            <span className="text-[9px] font-semibold text-red-300/80">REV</span>
+          </button>
+
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              onVehicleGas(true);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              onVehicleGas(false);
+            }}
+            onPointerCancel={() => onVehicleGas(false)}
+            aria-label="Accelerate gas pedal"
+            className="flex h-16 w-16 flex-col items-center justify-center rounded-xl border-2 border-emerald-300/85 bg-emerald-600/90 text-xs font-extrabold tracking-wider text-[#06120a] shadow-lg active:scale-95 active:bg-emerald-400 sm:h-[72px] sm:w-[72px]"
+          >
+            GAS
           </button>
         </div>
-      </div>
+      ) : (
+        <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-[max(1rem,env(safe-area-inset-right))] flex flex-col items-end gap-1.5 [@media(max-height:500px)]:bottom-3">
+          {/* Ammo / Reload Indicator */}
+          <div
+            className="flex items-baseline gap-1.5 rounded-lg border border-white/12 px-3 py-1"
+            style={{ background: 'rgba(10, 14, 18, 0.74)' }}
+          >
+            <span className="font-mono-num text-xl font-bold leading-none text-white">
+              {hud.ammoInMag[hud.weapon]}
+            </span>
+            <span className="font-mono-num text-xs text-slate-400">
+              / {hud.ammoReserve[hud.weapon]}
+            </span>
+            <span className="ml-1.5 text-[11px] font-semibold text-amber-300">
+              {hud.reloading ? `Reload ${Math.round(hud.reloadProgress * 100)}%` : activeW.shortLabel}
+            </span>
+          </div>
+
+          {/* Circular action cluster */}
+          <div className="pointer-events-auto flex items-end gap-1.5 sm:gap-2">
+            <div className="flex flex-col gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={onUseMedkit}
+                disabled={hud.medkits <= 0 || (hud.health >= hud.maxHealth && hud.armor >= 100)}
+                aria-label="Use medkit to heal"
+                title="Medkit (Q / H)"
+                className={`relative flex h-10 w-10 flex-col items-center justify-center rounded-full border text-[9px] font-bold transition-colors sm:h-11 sm:w-11 ${
+                  hud.medkits > 0
+                    ? 'border-emerald-400/75 bg-emerald-500/22 text-emerald-200 active:bg-emerald-500/40'
+                    : 'border-white/10 bg-[#0c1218]/65 text-slate-500'
+                }`}
+              >
+                <HeartPulse className="h-3.5 w-3.5" />
+                <span className="leading-none">MED</span>
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-500 px-1 font-mono-num text-[9px] font-extrabold text-[#06110a]">
+                  {hud.medkits}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={onThrowGrenade}
+                disabled={hud.grenades <= 0}
+                aria-label="Throw frag grenade"
+                title="Grenade (G)"
+                className={`relative flex h-10 w-10 flex-col items-center justify-center rounded-full border text-[9px] font-bold transition-colors sm:h-11 sm:w-11 ${
+                  hud.grenades > 0
+                    ? 'border-orange-400/75 bg-orange-500/22 text-orange-200 active:bg-orange-500/40'
+                    : 'border-white/10 bg-[#0c1218]/65 text-slate-500'
+                }`}
+              >
+                <Bomb className="h-3.5 w-3.5" />
+                <span className="leading-none">GREN</span>
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-orange-500 px-1 font-mono-num text-[9px] font-extrabold text-[#160b04]">
+                  {hud.grenades}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={onToggleSprint}
+                aria-label="Toggle sprint"
+                className={`flex h-10 w-10 items-center justify-center rounded-full border text-[10px] font-bold transition-colors sm:h-11 sm:w-11 ${
+                  hud.isSprinting
+                    ? 'border-amber-400 bg-amber-500/30 text-amber-200'
+                    : 'border-white/20 bg-[#0c1218]/78 text-slate-200'
+                }`}
+              >
+                RUN
+              </button>
+              <button
+                type="button"
+                onClick={onToggleCrouch}
+                aria-label="Toggle stealth crouch"
+                className={`flex h-10 w-10 items-center justify-center rounded-full border text-[10px] font-bold transition-colors sm:h-11 sm:w-11 ${
+                  hud.isCrouching
+                    ? 'border-amber-400 bg-amber-500/30 text-amber-200'
+                    : 'border-white/20 bg-[#0c1218]/78 text-slate-200'
+                }`}
+              >
+                LOW
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-1.5 sm:gap-2">
+              <button
+                type="button"
+                onClick={onReload}
+                aria-label="Reload weapon"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/78 text-slate-200 active:bg-white/20 sm:h-11 sm:w-11"
+              >
+                <RotateCw className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onInteractOrMelee}
+                aria-label="Attack or interact"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/78 text-[10px] font-bold text-slate-200 active:bg-amber-500/30 sm:h-11 sm:w-11"
+              >
+                HIT
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  onAdsChange(!hud.isAds);
+                }}
+                aria-label="Toggle aim scope"
+                className={`flex h-12 w-12 items-center justify-center rounded-full border transition-colors ${
+                  hud.isAds
+                    ? 'border-amber-400 bg-amber-500/30 text-amber-200'
+                    : 'border-white/20 bg-[#0c1218]/78 text-slate-100'
+                }`}
+              >
+                <Crosshair className="h-5 w-5" />
+              </button>
+              <button
+                type="button"
+                onClick={onJump}
+                aria-label="Jump"
+                className="flex h-12 w-12 items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/78 text-[10px] font-bold text-slate-100 active:bg-white/20"
+              >
+                JUMP
+              </button>
+            </div>
+
+            {/* Primary Fire Button */}
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                onFireHeld(true);
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                onFireHeld(false);
+              }}
+              onPointerCancel={() => onFireHeld(false)}
+              aria-label="Fire weapon"
+              className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-amber-300/80 bg-[#e28d34]/90 text-xs font-extrabold tracking-wide text-[#0c1014] shadow-lg active:scale-95 [@media(max-height:500px)]:h-14 [@media(max-height:500px)]:w-14"
+            >
+              FIRE
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

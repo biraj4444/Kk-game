@@ -127,6 +127,7 @@ export interface WeaponSpec {
   noiseRadius: number;
   isAuto: boolean;
   hasScope: boolean;
+  sightType: 'iron' | 'reflex' | 'ghost' | 'sniper';
   muzzleLength: number;
   moveSpeedMult: number;
 }
@@ -152,6 +153,7 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     noiseRadius: 20, // Suppressed sidearm
     isAuto: false,
     hasScope: false,
+    sightType: 'iron',
     muzzleLength: 0.34,
     moveSpeedMult: 1.0,
   },
@@ -160,21 +162,22 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     slot: 2,
     label: 'M4A1 Carbine',
     shortLabel: 'M4A1',
-    damage: 24,
-    headshotMult: 2.0,
+    damage: 25,
+    headshotMult: 2.1,
     fireRate: 9.2,
     reloadTime: 1.75,
     magSize: 30,
     maxReserve: 120,
     pellets: 1,
-    spreadHip: 0.028,
-    spreadAds: 0.007,
-    range: 125,
-    recoilKick: 0.022,
-    adsFov: 44,
+    spreadHip: 0.026,
+    spreadAds: 0.0038,
+    range: 135,
+    recoilKick: 0.018,
+    adsFov: 40,
     noiseRadius: 68,
     isAuto: true,
     hasScope: false,
+    sightType: 'reflex',
     muzzleLength: 0.72,
     moveSpeedMult: 0.94,
   },
@@ -183,45 +186,47 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
     slot: 3,
     label: 'M870 Breach',
     shortLabel: 'M870',
-    damage: 16,
+    damage: 17,
     headshotMult: 1.65,
     fireRate: 1.35,
     reloadTime: 2.1,
     magSize: 8,
     maxReserve: 32,
     pellets: 6,
-    spreadHip: 0.075,
-    spreadAds: 0.045,
-    range: 36,
-    recoilKick: 0.065,
-    adsFov: 54,
+    spreadHip: 0.072,
+    spreadAds: 0.036,
+    range: 38,
+    recoilKick: 0.052,
+    adsFov: 50,
     noiseRadius: 82,
     isAuto: false,
     hasScope: false,
+    sightType: 'ghost',
     muzzleLength: 0.74,
     moveSpeedMult: 0.92,
   },
   sniper: {
     id: 'sniper',
     slot: 4,
-    label: 'M24 Marksman',
-    shortLabel: 'M24',
-    damage: 98,
-    headshotMult: 2.6,
-    fireRate: 0.82,
-    reloadTime: 2.3,
+    label: 'M24 Big-Scope',
+    shortLabel: 'SNIPER',
+    damage: 115,
+    headshotMult: 2.8,
+    fireRate: 0.85,
+    reloadTime: 2.2,
     magSize: 5,
     maxReserve: 25,
     pellets: 1,
-    spreadHip: 0.045,
-    spreadAds: 0.0008,
-    range: 240,
-    recoilKick: 0.085,
-    adsFov: 20,
-    noiseRadius: 110,
+    spreadHip: 0.042,
+    spreadAds: 0.0002,
+    range: 280,
+    recoilKick: 0.052,
+    adsFov: 12,
+    noiseRadius: 115,
     isAuto: false,
     hasScope: true,
-    muzzleLength: 0.96,
+    sightType: 'sniper',
+    muzzleLength: 0.98,
     moveSpeedMult: 0.86,
   },
 };
@@ -231,7 +236,7 @@ export const WEAPON_ORDER: WeaponId[] = ['pistol', 'rifle', 'shotgun', 'sniper']
 export interface MinimapEntity {
   x: number;
   z: number;
-  kind: 'enemy' | 'supplier' | 'civilian' | 'animal' | 'loot' | 'objective';
+  kind: 'enemy' | 'supplier' | 'civilian' | 'animal' | 'loot' | 'objective' | 'box' | 'vehicle';
   alert?: boolean;
 }
 
@@ -282,6 +287,17 @@ export interface HudSnapshot {
   bannerText: string | null;
   cameraMode: 'fpp' | 'tpp';
   timeOfDay: 'day' | 'twilight' | 'night';
+  level: number;
+  coins: number;
+  levelRewardCoins: number;
+  medkits: number;
+  grenades: number;
+  boxesCollected: number;
+  boxesTotal: number;
+  inVehicle: boolean;
+  vehicleSpeedKmh: number;
+  vehicleName: string | null;
+  isUnderground: boolean;
 }
 
 export interface HeroAppearance {
@@ -302,6 +318,8 @@ export interface PersistentRecords {
   bestScore: number;
   bestKills: number;
   bestTime: number | null;
+  coins: number;
+  highestLevel: number;
 }
 
 export const STORAGE_KEY = 'hidden_underworld_records_v1';
@@ -309,15 +327,17 @@ export const STORAGE_KEY = 'hidden_underworld_records_v1';
 export function loadRecords(): PersistentRecords {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { bestScore: 0, bestKills: 0, bestTime: null };
+    if (!raw) return { bestScore: 0, bestKills: 0, bestTime: null, coins: 0, highestLevel: 1 };
     const parsed = JSON.parse(raw) as Partial<PersistentRecords>;
     return {
       bestScore: typeof parsed.bestScore === 'number' ? parsed.bestScore : 0,
       bestKills: typeof parsed.bestKills === 'number' ? parsed.bestKills : 0,
       bestTime: typeof parsed.bestTime === 'number' ? parsed.bestTime : null,
+      coins: typeof parsed.coins === 'number' ? parsed.coins : 0,
+      highestLevel: typeof parsed.highestLevel === 'number' ? Math.max(1, parsed.highestLevel) : 1,
     };
   } catch {
-    return { bestScore: 0, bestKills: 0, bestTime: null };
+    return { bestScore: 0, bestKills: 0, bestTime: null, coins: 0, highestLevel: 1 };
   }
 }
 

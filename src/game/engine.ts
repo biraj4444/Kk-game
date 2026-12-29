@@ -15,6 +15,7 @@ import {
   loadModelBinary,
   loadModFiles,
 } from './modStorage';
+import { applySettledGltfTransform, prepareAndSettleGltf, SettledGltfInfo } from './gltfNormalize';
 import {
   BalanceSettings,
   CameraPerspective,
@@ -47,7 +48,7 @@ import {
   WEAPONS,
 } from './types';
 import { VfxPool } from './vfx';
-import { buildWorld, BuiltWorld, ColliderBox, WORLD_PLAY_RADIUS } from './world';
+import { buildWorld, BuiltWorld, BUNKER_BOUNDS, ColliderBox, DrivableVehicle, WORLD_PLAY_RADIUS } from './world';
 
 // Module-scope reusable scratch math (zero GC in loop)
 const _v1 = new THREE.Vector3();
@@ -61,6 +62,7 @@ const _lookGoal = new THREE.Vector3();
 const _ray = new THREE.Ray();
 const _box = new THREE.Box3();
 const _hitPt = new THREE.Vector3();
+const _colOut = { x: 0, z: 0 };
 
 type EnemyState = 'patrol' | 'suspicious' | 'combat' | 'dead';
 
@@ -73,7 +75,7 @@ interface EnemyEntity {
   hp: number;
   maxHp: number;
   role: 'supplier' | 'guard' | 'dealer' | 'heavy';
-  zone: 'forest' | 'city' | 'warehouse';
+  zone: 'forest' | 'city' | 'warehouse' | 'underground';
   state: EnemyState;
   patrol: THREE.Vector3[];
   patrolIdx: number;
@@ -121,9 +123,26 @@ interface AnimalEntity {
 interface LootEntity {
   mesh: THREE.Group;
   pos: THREE.Vector3;
-  kind: 'medkit' | 'ammo' | 'intel';
+  kind: 'medkit' | 'ammo' | 'intel' | 'grenade';
   collected: boolean;
   phase: number;
+}
+
+interface ProtectedBoxEntity {
+  mesh: THREE.Group;
+  halo: THREE.Mesh;
+  pos: THREE.Vector3;
+  label: string;
+  collected: boolean;
+  phase: number;
+}
+
+interface GrenadeEntity {
+  mesh: THREE.Group;
+  tipMat: THREE.MeshBasicMaterial;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  fuse: number;
 }
 
 export class UnderworldEngine {
@@ -152,14 +171,29 @@ export class UnderworldEngine {
   private vfx: VfxPool;
   public audio: ProceduralAudio;
   private isSoftwareGl: boolean;
+  private isMobileTier: boolean;
+  private useComposer = false;
+  private basePixelRatio = 1;
+  private renderScale = 1.0;
+  private avgFrameMs = 16.6;
+  private perfSampleFrames = 0;
+  private perfAdjustCooldown = 0;
+  private shadowFrameCounter = 0;
+  private forceShadowRefresh = true;
+  private pageHidden = false;
+  private readonly spatialCellSize = 16;
+  private colliderGrid = new Map<number, number[]>();
+  private colliderStamp = new Int32Array(0);
+  private queryStamp = 0;
+  private aliveEnemiesBuf: EnemyEntity[] = [];
+  private minimapEntitiesBuf: MinimapEntity[] = [];
   private graphicsOverrides: GraphicsOverrides = { ...DEFAULT_GRAPHICS_OVERRIDES };
   private onMinimapRectsChanged?: (rects: ReturnType<UnderworldEngine['getMinimapRects']>) => void;
   private customHeroWrapper: THREE.Group | null = null;
   private customHeroMixer: THREE.AnimationMixer | null = null;
   private customHeroActions: { idle?: THREE.AnimationAction; move?: THREE.AnimationAction; active?: THREE.AnimationAction } = {};
   private customHeroMeta: CustomModelRecord | null = null;
-  private customHeroBaseScale = 1;
-  private customHeroBaseMinY = 0;
+  private customHeroSettled: SettledGltfInfo | null = null;
 
   private heroRig!: HumanRig;
   private heroPos = new THREE.Vector3(-4, 0, 2); // Start near scenic bridge edge overlooking forest & city!
@@ -221,6 +255,22 @@ export class UnderworldEngine {
   private civilians: CivilianEntity[] = [];
   private animals: AnimalEntity[] = [];
   private loots: LootEntity[] = [];
+  private boxes: ProtectedBoxEntity[] = [];
+  private grenadesLive: GrenadeEntity[] = [];
+  private medkits = 2;
+  private grenadesCount = 3;
+  private activeVehicle: DrivableVehicle | null = null;
+  private vehGasHeld = false;
+  private vehBrakeHeld = false;
+  private vehHandbrakeHeld = false;
+  private vehCamYawOffset = 0;
+  private headlightSpot: THREE.SpotLight | null = null;
+  private rainPoints: THREE.Points | null = null;
+  private rainPosAttr: THREE.BufferAttribute | null = null;
+  private vehicleColliderSet = new Set<ColliderBox>();
+  private level = 1;
+  private coins = loadRecords().coins;
+  private levelRewardCoins = 0;
   private kills = 0;
   private headshots = 0;
   private intelCollected = 0;
@@ -241,6 +291,9 @@ export class UnderworldEngine {
   private dragLookActive = false;
   private lastDragX = 0;
   private lastDragY = 0;
+  private touchLookId: number | null = null;
+  private lastTouchX = 0;
+  private lastTouchY = 0;
   private hudTimer = 0;
   private clockTime = 0;
   private lastFrameMs = 0;
@@ -255,7 +308,11 @@ export class UnderworldEngine {
   private onMouseMoveBound: (e: MouseEvent) => void;
   private onMouseDownBound: (e: MouseEvent) => void;
   private onMouseUpBound: (e: MouseEvent) => void;
+  private onPointerDownBound: (e: PointerEvent) => void;
+  private onPointerMoveBound: (e: PointerEvent) => void;
+  private onPointerUpBound: (e: PointerEvent) => void;
   private onContextMenuBound: (e: MouseEvent) => void;
+  private onVisibilityChangeBound: () => void;
 
   private sunLight!: THREE.DirectionalLight;
 
@@ -264,33 +321,58 @@ export class UnderworldEngine {
     this.onHudUpdate = onHudUpdate;
     this.audio = new ProceduralAudio();
 
-    // GPU renderer string check (software WebGL guard — never user agent)
+    // Hardware performance profile (used strictly for render cost — zero content/UI change)
+    this.isMobileTier = (() => {
+      try {
+        return (
+          window.matchMedia('(pointer: coarse)').matches ||
+          window.matchMedia('(hover: none)').matches ||
+          Math.min(window.screen.width, window.screen.height) <= 560
+        );
+      } catch {
+        return false;
+      }
+    })();
+
+    // Single WebGLRenderer creation (never create a separate throwaway probe context that can exhaust mobile WebView context limits!)
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isMobileTier,
+      powerPreference: 'high-performance',
+      stencil: false,
+    });
+
+    // GPU renderer string check directly on the active context (software WebGL guard — never user agent)
     this.isSoftwareGl = (() => {
       try {
-        const c = document.createElement('canvas');
-        const gl = c.getContext('webgl2') || c.getContext('webgl');
+        const gl = this.renderer.getContext();
         if (!gl) return true;
         const ext = gl.getExtension('WEBGL_debug_renderer_info');
         const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
         const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
         return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
       } catch {
-        return true;
+        return false;
       }
     })();
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    this.basePixelRatio = this.isSoftwareGl
+      ? 1
+      : this.isMobileTier
+        ? Math.min(window.devicePixelRatio || 1, 1.15)
+        : Math.min(window.devicePixelRatio || 1, 1.5);
+    this.renderScale = 1.0;
+
+    const w = Math.max(1, container.clientWidth || window.innerWidth || 1280);
+    const h = Math.max(1, container.clientHeight || window.innerHeight || 720);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.setPixelRatio(this.basePixelRatio * this.renderScale);
+    this.renderer.setSize(w, h);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     container.appendChild(this.renderer.domElement);
 
     // WebGL context safety
@@ -303,13 +385,15 @@ export class UnderworldEngine {
     this.scene.background = new THREE.Color(skyColor);
     this.scene.fog = new THREE.FogExp2(skyColor, 0.0078);
 
-    // Mandatory studio environment map for PBR reflections
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    // Studio environment map for PBR reflections (guarded for restricted mobile GPUs)
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      pmrem.dispose();
+    } catch {
+      // Fall back cleanly to direct lights if PMREM fails
+    }
 
-    const w = container.clientWidth || window.innerWidth;
-    const h = container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(62, w / h, 0.2, 420);
 
     // Atmospheric Pacific-Northwest Twilight Sky Dome + Moon
@@ -322,10 +406,11 @@ export class UnderworldEngine {
     this.sunLight = new THREE.DirectionalLight(0xffcb91, 1.45);
     this.sunLight.position.set(-45, 68, 42);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = this.isMobileTier ? 1024 : 1024;
+    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 200;
-    const sd = 48;
+    this.sunLight.shadow.camera.far = 175;
+    const sd = this.isMobileTier ? 34 : 42;
     this.sunLight.shadow.camera.left = -sd;
     this.sunLight.shadow.camera.right = sd;
     this.sunLight.shadow.camera.top = sd;
@@ -340,10 +425,48 @@ export class UnderworldEngine {
     this.scene.add(this.rimLight);
 
     // Build textures, world & VFX pool
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const maxAniso = Math.min(
+      this.isMobileTier ? 4 : 8,
+      this.renderer.capabilities.getMaxAnisotropy()
+    );
     this.textures = createProceduralTextures(maxAniso);
-    this.world = buildWorld(this.textures, this.isSoftwareGl);
+    this.world = buildWorld(this.textures, this.isSoftwareGl, this.isMobileTier);
     this.scene.add(this.world.group);
+    for (const v of this.world.vehicles) this.vehicleColliderSet.add(v.collider);
+    this.buildSpatialColliderGrid();
+
+    // Single pooled dynamic vehicle headlight SpotLight (active ONLY when driving, skipped on software GL!)
+    if (!this.isSoftwareGl) {
+      this.headlightSpot = new THREE.SpotLight(0xffe7b8, 0, 56, Math.PI * 0.24, 0.55, 1.35);
+      this.headlightSpot.castShadow = false;
+      this.headlightSpot.visible = false;
+      this.scene.add(this.headlightSpot);
+      this.scene.add(this.headlightSpot.target);
+    }
+
+    // Lightweight GPU-friendly rain streak particles (single draw call)
+    if (!this.isSoftwareGl) {
+      const rCount = this.isMobileTier ? 240 : 520;
+      const rArr = new Float32Array(rCount * 3);
+      for (let i = 0; i < rCount; i++) {
+        rArr[i * 3] = (Math.random() - 0.5) * 68;
+        rArr[i * 3 + 1] = Math.random() * 26;
+        rArr[i * 3 + 2] = (Math.random() - 0.5) * 68;
+      }
+      const rGeo = new THREE.BufferGeometry();
+      this.rainPosAttr = new THREE.BufferAttribute(rArr, 3);
+      rGeo.setAttribute('position', this.rainPosAttr);
+      const rMat = new THREE.PointsMaterial({
+        color: 0xaec8e0,
+        size: 0.14,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      });
+      this.rainPoints = new THREE.Points(rGeo, rMat);
+      this.rainPoints.frustumCulled = false;
+      this.scene.add(this.rainPoints);
+    }
 
     this.modRuntime = new UnderworldModRuntime({
       groundHeightAt: (x, z) => this.world.groundHeightAt(x, z),
@@ -364,13 +487,19 @@ export class UnderworldEngine {
     this.spawnWorldActors();
     this.resetHeroPosition();
 
-    // Pre-warm shaders & enable subtle GPU bloom post-processing on hardware GPUs
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+    // Pre-warm shaders only on desktop GPUs (skip blocking compile on mobile/software GL so first frame paints fast!)
+    if (!this.isSoftwareGl && !this.isMobileTier) {
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Non-fatal; shaders will compile on first render
+      }
+    }
+    if (!this.isSoftwareGl && !this.isMobileTier) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       const bloom = new UnrealBloomPass(
-        new THREE.Vector2(w, h),
+        new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
         0.34, // crisp cinematic glow without washout
         0.45,
         0.82
@@ -405,15 +534,12 @@ export class UnderworldEngine {
             vec4 tex = texture2D(tDiffuse, vUv);
             vec3 col = tex.rgb;
             float luma = dot(col, vec3(0.299, 0.587, 0.114));
-            // Neo-noir split tone: cool slate-blue shadows, warm amber highlights
             vec3 shadowTint = vec3(-0.015, 0.004, 0.028);
             vec3 highTint = vec3(0.024, 0.008, -0.016);
             col += mix(shadowTint, highTint, smoothstep(0.12, 0.78, luma));
-            // Optical edge vignette
             vec2 centered = vUv - 0.5;
             float vig = 1.0 - smoothstep(0.32, 0.88, dot(centered, centered) * 2.1) * uVignette;
             col *= vig;
-            // Subtle organic film grain
             float g = (rand(vUv * 512.0 + fract(uTime * 13.7)) - 0.5) * uGrain;
             col += g;
             gl_FragColor = vec4(max(col, 0.0), tex.a);
@@ -422,6 +548,7 @@ export class UnderworldEngine {
       };
       this.gradePass = new ShaderPass(gradeShader);
       this.composer.addPass(this.gradePass);
+      this.useComposer = true;
     }
 
     // Apply persisted non-destructive Admin Studio overrides, extensions & custom hero model
@@ -439,10 +566,23 @@ export class UnderworldEngine {
     this.onMouseMoveBound = (e) => this.handleMouseMove(e);
     this.onMouseDownBound = (e) => this.handleMouseDown(e);
     this.onMouseUpBound = (e) => this.handleMouseUp(e);
+    this.onPointerDownBound = (e) => this.handleCanvasPointerDown(e);
+    this.onPointerMoveBound = (e) => this.handleCanvasPointerMove(e);
+    this.onPointerUpBound = (e) => this.handleCanvasPointerUp(e);
     this.onContextMenuBound = (e) => {
       if (this.mode === 'playing') e.preventDefault();
     };
+    this.onVisibilityChangeBound = () => {
+      this.pageHidden = document.hidden;
+      if (!this.pageHidden) {
+        this.lastFrameMs = performance.now();
+        this.forceShadowRefresh = true;
+      } else {
+        this.clearHeldInputs();
+      }
+    };
 
+    this.renderer.domElement.style.touchAction = 'none';
     window.addEventListener('resize', this.onResizeBound);
     window.addEventListener('keydown', this.onKeyDownBound);
     window.addEventListener('keyup', this.onKeyUpBound);
@@ -450,7 +590,12 @@ export class UnderworldEngine {
     window.addEventListener('mousemove', this.onMouseMoveBound);
     this.renderer.domElement.addEventListener('mousedown', this.onMouseDownBound);
     window.addEventListener('mouseup', this.onMouseUpBound);
+    this.renderer.domElement.addEventListener('pointerdown', this.onPointerDownBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
     this.renderer.domElement.addEventListener('contextmenu', this.onContextMenuBound);
+    document.addEventListener('visibilitychange', this.onVisibilityChangeBound);
 
     this.lastFrameMs = performance.now();
     this.pushHud();
@@ -537,10 +682,14 @@ export class UnderworldEngine {
     for (const c of this.civilians) this.scene.remove(c.rig.root);
     for (const a of this.animals) this.scene.remove(a.rig.root);
     for (const l of this.loots) this.scene.remove(l.mesh);
+    for (const bx of this.boxes) this.scene.remove(bx.mesh);
+    for (const g of this.grenadesLive) this.scene.remove(g.mesh);
     this.enemies = [];
     this.civilians = [];
     this.animals = [];
     this.loots = [];
+    this.boxes = [];
+    this.grenadesLive = [];
   }
 
   private spawnWorldActors() {
@@ -562,13 +711,14 @@ export class UnderworldEngine {
       },
     });
     this.supplier = this.createEnemyEntity(99, supRig, this.world.supplierSpawn.clone(), 'supplier', 'forest', []);
-    const eh = this.balanceSettings.enemyHealthMult;
+    const levelHpScale = 1 + (this.level - 1) * 0.18;
+    const eh = this.balanceSettings.enemyHealthMult * levelHpScale;
     this.supplier.hp = Math.round(180 * eh);
     this.supplier.maxHp = Math.round(180 * eh);
     this.supplier.weaponId = 'pistol';
     this.enemies.push(this.supplier);
 
-    // 2. Spawn Armed Syndicate Criminals
+    // 2. Spawn Armed Syndicate Criminals (scales slightly harder each level!)
     this.world.enemySpawns.forEach((sp, i) => {
       const isHeavy = sp.role === 'heavy';
       const isDealer = sp.role === 'dealer';
@@ -594,7 +744,7 @@ export class UnderworldEngine {
         sp.pos.clone(),
         sp.role,
         sp.zone,
-        sp.patrol.map((p) => new THREE.Vector3(p.x, this.world.groundHeightAt(p.x, p.z), p.z))
+        sp.patrol.map((p) => new THREE.Vector3(p.x, sp.zone === 'underground' ? BUNKER_BOUNDS.floorY : this.world.groundHeightAt(p.x, p.z), p.z))
       );
       if (isHeavy) {
         ent.hp = Math.round(145 * eh);
@@ -698,10 +848,38 @@ export class UnderworldEngine {
       });
     }
 
-    // 5. Place 3 Strategic Bonus Loot Pickups (Forest Trail, Safe House, Diner)
+    // 5. Place Bonus Pickups (Ammo, Medkits, Grenades — including Underground Bunker!)
     this.spawnLoot(new THREE.Vector3(-26, this.world.groundHeightAt(-26, 2), 2), 'ammo');
     this.spawnLoot(new THREE.Vector3(38, 0.14, 20), 'medkit');
-    this.spawnLoot(new THREE.Vector3(38, 0.14, -26), 'intel');
+    this.spawnLoot(new THREE.Vector3(38, 0.14, -26), 'grenade');
+    this.spawnLoot(new THREE.Vector3(82, 0.14, 18), 'medkit');
+    this.spawnLoot(new THREE.Vector3(38, 0.14, 56), 'grenade');
+    this.spawnLoot(new THREE.Vector3(74, BUNKER_BOUNDS.floorY, 128), 'medkit');
+    this.spawnLoot(new THREE.Vector3(98, BUNKER_BOUNDS.floorY, 114), 'grenade');
+
+    // 6. Place 3 Protected Syndicate Supply Boxes (includes Sub-Level 04 Underground Bunker!)
+    const boxSets: { x: number; z: number; y?: number; label: string }[][] = [
+      [
+        { x: -68, z: -28, label: 'Hideout Box' },
+        { x: 82, z: -26, label: 'Depot Box' },
+        { x: 92, z: 122, y: BUNKER_BOUNDS.floorY, label: 'Underground Vault Box' },
+      ],
+      [
+        { x: 38, z: -24, label: 'Diner Box' },
+        { x: 82, z: 18, label: 'Tower Box' },
+        { x: 64, z: 128, y: BUNKER_BOUNDS.floorY, label: 'Bunker Core Box' },
+      ],
+      [
+        { x: 38, z: 56, label: 'Grand Hall Box' },
+        { x: 38, z: 22, label: 'Safehouse Box' },
+        { x: 102, z: 118, y: BUNKER_BOUNDS.floorY, label: 'Sub-Level Vault Box' },
+      ],
+    ];
+    const set = boxSets[(this.level - 1) % boxSets.length];
+    set.forEach((b) => {
+      const y = b.y !== undefined ? b.y : this.world.groundHeightAt(b.x, b.z);
+      this.spawnProtectedBox(new THREE.Vector3(b.x, y, b.z), b.label);
+    });
   }
 
   private createEnemyEntity(
@@ -774,21 +952,89 @@ export class UnderworldEngine {
 
   private spawnLoot(pos: THREE.Vector3, kind: LootEntity['kind']) {
     const g = new THREE.Group();
-    const color = kind === 'medkit' ? 0x3ea869 : kind === 'ammo' ? 0xd99b38 : 0x4b93d1;
+    const color =
+      kind === 'medkit'
+        ? 0x2fb96e
+        : kind === 'grenade'
+          ? 0xc97b2c
+          : kind === 'ammo'
+            ? 0xd99b38
+            : 0x4b93d1;
     const base = new THREE.Mesh(
-      new THREE.BoxGeometry(0.55, 0.36, 0.42),
-      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.38, roughness: 0.35 })
+      kind === 'grenade'
+        ? new THREE.SphereGeometry(0.24, 10, 10)
+        : new THREE.BoxGeometry(0.55, 0.36, 0.42),
+      new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.42, roughness: 0.35 })
     );
     base.position.y = 0.28;
-    const cross = new THREE.Mesh(
-      new THREE.BoxGeometry(0.24, 0.08, 0.45),
-      new THREE.MeshBasicMaterial({ color: 0xf4f7fa })
+    const accent = new THREE.Mesh(
+      kind === 'medkit'
+        ? new THREE.BoxGeometry(0.24, 0.08, 0.45)
+        : new THREE.BoxGeometry(0.18, 0.18, 0.18),
+      new THREE.MeshBasicMaterial({ color: kind === 'medkit' ? 0xf4f7fa : 0xffe29e })
     );
-    cross.position.y = 0.28;
-    g.add(base, cross);
+    accent.position.y = kind === 'grenade' ? 0.52 : 0.28;
+    g.add(base, accent);
     g.position.copy(pos);
     this.scene.add(g);
     this.loots.push({ mesh: g, pos: pos.clone(), kind, collected: false, phase: Math.random() * 6 });
+  }
+
+  private spawnProtectedBox(pos: THREE.Vector3, label: string) {
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(0.88, 0.62, 0.66),
+      new THREE.MeshStandardMaterial({
+        color: 0x2b3138,
+        metalness: 0.68,
+        roughness: 0.32,
+      })
+    );
+    body.position.y = 0.38;
+    const trim = new THREE.Mesh(
+      new THREE.BoxGeometry(0.92, 0.12, 0.7),
+      new THREE.MeshStandardMaterial({
+        color: 0xe8a534,
+        emissive: 0xd6841c,
+        emissiveIntensity: 0.85,
+        metalness: 0.5,
+        roughness: 0.28,
+      })
+    );
+    trim.position.y = 0.46;
+    const halo = new THREE.Mesh(
+      new THREE.RingGeometry(0.68, 0.84, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xffc857,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.72,
+      })
+    );
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.08;
+    const beam = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.24, 3.6, 10, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xffc857,
+        transparent: true,
+        opacity: 0.16,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    );
+    beam.position.y = 1.9;
+    g.add(body, trim, halo, beam);
+    g.position.copy(pos);
+    this.scene.add(g);
+    this.boxes.push({
+      mesh: g,
+      halo,
+      pos: pos.clone(),
+      label,
+      collected: false,
+      phase: Math.random() * 6,
+    });
   }
 
   private resetHeroPosition() {
@@ -815,9 +1061,10 @@ export class UnderworldEngine {
 
   public startGame() {
     this.audio.unlock();
+    this.level = 1;
     this.resetRun();
     this.mode = 'playing';
-    this.showBanner('Investigate the dark forest & locate the Supplier', 4.0);
+    this.showBanner(`Level ${this.level}: Secure 3 protected boxes & clear hostiles`, 4.2);
     this.pushHud();
   }
 
@@ -825,7 +1072,81 @@ export class UnderworldEngine {
     this.audio.unlock();
     this.resetRun();
     this.mode = 'playing';
-    this.showBanner('Operation restarted — Track the Supplier', 3.5);
+    this.showBanner(`Level ${this.level} restarted — Collect 3 boxes & eliminate squad`, 3.5);
+    this.pushHud();
+  }
+
+  public nextLevel() {
+    this.audio.unlock();
+    this.level += 1;
+    this.resetRun();
+    this.mode = 'playing';
+    this.showBanner(`Level ${this.level}: Hostiles reinforced — Secure all 3 boxes!`, 4.2);
+    this.pushHud();
+  }
+
+  public useMedkit() {
+    this.audio.unlock();
+    if (this.mode !== 'playing') return;
+    if (this.medkits <= 0) {
+      this.showBanner('No medkits left!', 1.5);
+      return;
+    }
+    if (this.health >= this.maxHealth && this.armor >= 100) {
+      this.showBanner('Health & Armor already full', 1.4);
+      return;
+    }
+    this.medkits -= 1;
+    this.health = Math.min(this.maxHealth, this.health + 55);
+    this.armor = Math.min(100, this.armor + 25);
+    this.damageFlash = 0;
+    this.audio.playHeal();
+    this.vfx.spawnBurst(_v1.set(this.heroPos.x, this.heroPos.y + 1.0, this.heroPos.z), 12, 0x38d683, 2.8, 0.55, 3, 0.5);
+    this.showBanner('Medkit used (+55 HP, +25 Armor)', 2.0);
+    this.pushHud();
+  }
+
+  public throwGrenade() {
+    this.audio.unlock();
+    if (this.mode !== 'playing') return;
+    if (this.grenadesCount <= 0) {
+      this.showBanner('No grenades left!', 1.5);
+      return;
+    }
+    this.grenadesCount -= 1;
+    this.audio.playGrenadeThrow();
+
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(
+      new THREE.SphereGeometry(0.11, 10, 10),
+      new THREE.MeshStandardMaterial({ color: 0x3f4c34, metalness: 0.45, roughness: 0.55 })
+    );
+    const cap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.035, 0.04, 0.08, 8),
+      new THREE.MeshStandardMaterial({ color: 0x8a8f94, metalness: 0.85, roughness: 0.25 })
+    );
+    cap.position.y = 0.11;
+    const tipMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 6), tipMat);
+    tip.position.y = 0.15;
+    g.add(body, cap, tip);
+
+    this.camera.getWorldDirection(_v3);
+    const startPos = this.camera.position.clone().addScaledVector(_v3, 0.75);
+    startPos.y -= 0.12;
+    g.position.copy(startPos);
+    this.scene.add(g);
+
+    const vel = _v3.clone().multiplyScalar(18.5);
+    vel.y += 5.4;
+    this.grenadesLive.push({
+      mesh: g,
+      tipMat,
+      pos: startPos,
+      vel,
+      fuse: 1.85,
+    });
+    this.showBanner('Frag grenade thrown!', 1.3);
     this.pushHud();
   }
 
@@ -905,14 +1226,121 @@ export class UnderworldEngine {
     this.pushHud();
   }
 
+  public setVehicleThrottle(active: boolean) {
+    this.audio.unlock();
+    this.vehGasHeld = active;
+  }
+
+  public setVehicleBrake(active: boolean) {
+    this.audio.unlock();
+    this.vehBrakeHeld = active;
+  }
+
+  public setVehicleHandbrake(active: boolean) {
+    this.vehHandbrakeHeld = active;
+  }
+
+  public triggerHorn() {
+    this.audio.unlock();
+    if (this.activeVehicle) this.audio.playHorn();
+  }
+
+  public exitVehicle() {
+    const car = this.activeVehicle;
+    if (!car) return;
+    car.occupied = false;
+    car.speed = 0;
+    this.syncVehicleCollider(car);
+    this.activeVehicle = null;
+    this.vehGasHeld = false;
+    this.vehBrakeHeld = false;
+    this.vehHandbrakeHeld = false;
+    this.audio.stopEngine();
+    this.audio.playCarDoor();
+    for (const cone of car.headlightCones) cone.visible = false;
+    if (this.headlightSpot) {
+      this.headlightSpot.intensity = 0;
+      this.headlightSpot.visible = false;
+    }
+
+    // Place player cleanly beside driver door
+    const sideX = -Math.cos(car.yaw);
+    const sideZ = Math.sin(car.yaw);
+    const exitX = car.pos.x + sideX * (car.halfWidth + 1.15);
+    const exitZ = car.pos.z + sideZ * (car.halfWidth + 1.15);
+    const exitY = this.world.walkableHeightAt(exitX, exitZ, car.pos.y);
+    this.heroPos.set(exitX, exitY, exitZ);
+    this.resolveCircleColliders(exitX, exitZ, 0.44, this.heroPos, exitY);
+    this.heroVel.set(0, 0, 0);
+    this.heroYaw = car.yaw + Math.PI;
+    this.heroFacingYaw = this.heroYaw;
+    this.heroRig.root.visible = this.motionSettings.cameraMode !== 'fpp';
+    this.showBanner(`Exited ${car.name}`, 1.4);
+    this.pushHud();
+  }
+
+  private enterVehicle(car: DrivableVehicle) {
+    if (this.activeVehicle) return;
+    this.activeVehicle = car;
+    car.occupied = true;
+    this.isAds = false;
+    this.fireTriggerHeld = false;
+    this.reloading = false;
+    this.isCrouching = false;
+    this.vehCamYawOffset = 0;
+    this.heroRig.root.visible = false;
+    this.audio.playCarDoor();
+    this.audio.startEngine();
+    for (const cone of car.headlightCones) cone.visible = true;
+    if (this.headlightSpot) this.headlightSpot.visible = true;
+    this.showBanner(`Driving ${car.name} — W/S drive · A/D steer · Space drift · F exit`, 3.2);
+    this.pushHud();
+  }
+
+  private syncVehicleCollider(car: DrivableVehicle) {
+    const cos = Math.abs(Math.cos(car.yaw));
+    const sin = Math.abs(Math.sin(car.yaw));
+    const hw = cos * car.halfWidth + sin * car.halfLength;
+    const hd = sin * car.halfWidth + cos * car.halfLength;
+    car.collider.minX = car.pos.x - hw;
+    car.collider.maxX = car.pos.x + hw;
+    car.collider.minZ = car.pos.z - hd;
+    car.collider.maxZ = car.pos.z + hd;
+    car.collider.minY = car.pos.y;
+    car.collider.maxY = car.pos.y + 1.85;
+  }
+
   public triggerInteractOrMelee() {
     this.audio.unlock();
     if (this.mode !== 'playing') return;
 
-    // 1. Check nearby swinging doors first
+    // 0. If currently driving, exit vehicle cleanly!
+    if (this.activeVehicle) {
+      this.exitVehicle();
+      return;
+    }
+
+    // 1. Check nearby protected supply boxes first
+    for (const bx of this.boxes) {
+      if (!bx.collected && bx.pos.distanceToSquared(this.heroPos) < 9.0) {
+        this.collectProtectedBox(bx);
+        return;
+      }
+    }
+
+    // 2. Check nearby drivable vehicles
+    for (const v of this.world.vehicles) {
+      const dy = Math.abs(v.pos.y - this.heroPos.y);
+      if (dy < 2.2 && Math.hypot(v.pos.x - this.heroPos.x, v.pos.z - this.heroPos.z) < 4.2) {
+        this.enterVehicle(v);
+        return;
+      }
+    }
+
+    // 3. Check nearby swinging doors
     for (const b of this.world.buildings) {
       for (const leaf of b.doorLeaves) {
-        if (leaf.worldPos.distanceTo(this.heroPos) < 2.8) {
+        if (leaf.worldPos.distanceTo(this.heroPos) < 3.0) {
           leaf.isOpen = !leaf.isOpen;
           this.audio.playReload();
           return;
@@ -966,6 +1394,9 @@ export class UnderworldEngine {
     this.isAds = false;
     this.isCrouching = false;
     this.sprintToggle = false;
+    this.medkits = 2;
+    this.grenadesCount = 3;
+    this.levelRewardCoins = 0;
     this.phase = 'investigate';
     this.supplierSpotted = false;
     this.suspicion = 0;
@@ -978,9 +1409,25 @@ export class UnderworldEngine {
     this.damageFlash = 0;
     this.hitMarker = 0;
     this.hitstopTimer = 0;
+    if (this.activeVehicle) {
+      this.activeVehicle.occupied = false;
+      this.activeVehicle.speed = 0;
+      this.syncVehicleCollider(this.activeVehicle);
+      for (const cone of this.activeVehicle.headlightCones) cone.visible = false;
+      this.activeVehicle = null;
+      this.audio.stopEngine();
+    }
+    this.vehGasHeld = false;
+    this.vehBrakeHeld = false;
+    this.vehHandbrakeHeld = false;
+    if (this.headlightSpot) {
+      this.headlightSpot.intensity = 0;
+      this.headlightSpot.visible = false;
+    }
     this.spawnWorldActors();
     this.resetHeroPosition();
     this.syncHeroWeaponVisibility();
+    this.forceShadowRefresh = true;
   }
 
   private showBanner(text: string, duration = 3.2) {
@@ -991,15 +1438,53 @@ export class UnderworldEngine {
   // =========================================================================
   // EVENT HANDLERS
   // =========================================================================
+  private buildSpatialColliderGrid() {
+    this.colliderGrid.clear();
+    const list = this.world.colliders;
+    this.colliderStamp = new Int32Array(list.length);
+    const cs = this.spatialCellSize;
+    for (let i = 0; i < list.length; i++) {
+      const c = list[i];
+      if (this.vehicleColliderSet.has(c)) continue; // Vehicles checked dynamically!
+      const cx0 = Math.floor(c.minX / cs);
+      const cx1 = Math.floor(c.maxX / cs);
+      const cz0 = Math.floor(c.minZ / cs);
+      const cz1 = Math.floor(c.maxZ / cs);
+      for (let gx = cx0; gx <= cx1; gx++) {
+        for (let gz = cz0; gz <= cz1; gz++) {
+          const key = (gx + 512) * 1024 + (gz + 512);
+          let bucket = this.colliderGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.colliderGrid.set(key, bucket);
+          }
+          bucket.push(i);
+        }
+      }
+    }
+  }
+
+  private applyRenderResolution() {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const effRatio = Math.max(0.65, this.basePixelRatio * this.renderScale);
+    this.renderer.setPixelRatio(effRatio);
+    this.renderer.setSize(w, h);
+    if (this.composer && this.useComposer) {
+      this.composer.setPixelRatio(effRatio);
+      this.composer.setSize(w, h);
+      if (this.bloomPass) {
+        this.bloomPass.resolution.set(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5)));
+      }
+    }
+  }
+
   private handleResize() {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
-    if (this.composer) {
-      this.composer.setSize(w, h);
-    }
+    this.applyRenderResolution();
   }
 
   private handleKeyDown(e: KeyboardEvent) {
@@ -1033,15 +1518,23 @@ export class UnderworldEngine {
 
     if (this.mode !== 'playing') return;
 
-    if (e.code === 'Space') this.triggerJump();
+    if (e.code === 'Space') {
+      if (!this.activeVehicle) this.triggerJump();
+    }
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') this.sprintHeld = true;
-    if (e.code === 'KeyC') this.toggleCrouch();
-    if (e.code === 'KeyR') this.triggerReload();
+    if (e.code === 'KeyC' && !this.activeVehicle) this.toggleCrouch();
+    if (e.code === 'KeyR' && !this.activeVehicle) this.triggerReload();
     if (e.code === 'KeyF' || e.code === 'KeyE') this.triggerInteractOrMelee();
-    if (e.code === 'Digit1') this.selectWeapon('pistol');
-    if (e.code === 'Digit2') this.selectWeapon('rifle');
-    if (e.code === 'Digit3') this.selectWeapon('shotgun');
-    if (e.code === 'Digit4') this.selectWeapon('sniper');
+    if (e.code === 'KeyH') {
+      if (this.activeVehicle) this.triggerHorn();
+      else this.useMedkit();
+    }
+    if (e.code === 'KeyQ' && !this.activeVehicle) this.useMedkit();
+    if (e.code === 'KeyG' && !this.activeVehicle) this.throwGrenade();
+    if (e.code === 'Digit1' && !this.activeVehicle) this.selectWeapon('pistol');
+    if (e.code === 'Digit2' && !this.activeVehicle) this.selectWeapon('rifle');
+    if (e.code === 'Digit3' && !this.activeVehicle) this.selectWeapon('shotgun');
+    if (e.code === 'Digit4' && !this.activeVehicle) this.selectWeapon('sniper');
     if (e.code === 'KeyM') this.toggleMute();
     if (e.code === 'KeyV') this.toggleCameraMode();
     if (e.code === 'KeyN') this.cycleTimeOfDay();
@@ -1054,6 +1547,7 @@ export class UnderworldEngine {
 
   private handleMouseDown(e: MouseEvent) {
     if (this.mode !== 'playing') return;
+    if (this.touchLookId !== null) return; // Ignore synthesized mouse event during touch aim drag
     this.audio.unlock();
     if (e.button === 2) {
       this.isAds = true;
@@ -1088,14 +1582,54 @@ export class UnderworldEngine {
     const ySign = this.motionSettings.invertY ? -1 : 1;
     if (document.pointerLockElement === this.renderer.domElement) {
       this.heroYaw -= e.movementX * baseSens;
-      this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + e.movementY * baseSens * ySign, -0.78, 0.78);
+      this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + e.movementY * baseSens * ySign, -1.12, 1.05);
     } else if (this.dragLookActive) {
       const dx = e.clientX - this.lastDragX;
       const dy = e.clientY - this.lastDragY;
       this.lastDragX = e.clientX;
       this.lastDragY = e.clientY;
       this.heroYaw -= dx * baseSens * 1.35;
-      this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + dy * baseSens * 1.15 * ySign, -0.78, 0.78);
+      this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + dy * baseSens * 1.25 * ySign, -1.12, 1.05);
+    }
+  }
+
+  private handleCanvasPointerDown(e: PointerEvent) {
+    if (e.pointerType === 'mouse') return; // Mouse handled cleanly via handleMouseDown
+    if (this.mode !== 'playing') return;
+    if (this.touchLookId !== null) return; // Keep active aiming finger locked during multi-touch
+    e.preventDefault();
+    this.audio.unlock();
+    this.touchLookId = e.pointerId;
+    this.lastTouchX = e.clientX;
+    this.lastTouchY = e.clientY;
+    try {
+      this.renderer.domElement.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture unsupported
+    }
+  }
+
+  private handleCanvasPointerMove(e: PointerEvent) {
+    if (e.pointerType === 'mouse') return;
+    if (this.touchLookId !== e.pointerId) return;
+    if (this.mode !== 'playing') return;
+    e.preventDefault();
+    const dx = e.clientX - this.lastTouchX;
+    const dy = e.clientY - this.lastTouchY;
+    this.lastTouchX = e.clientX;
+    this.lastTouchY = e.clientY;
+    this.addLookDelta(dx, dy);
+  }
+
+  private handleCanvasPointerUp(e: PointerEvent) {
+    if (this.touchLookId !== e.pointerId) return;
+    this.touchLookId = null;
+    try {
+      if (this.renderer.domElement.hasPointerCapture(e.pointerId)) {
+        this.renderer.domElement.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -1107,15 +1641,25 @@ export class UnderworldEngine {
     this.fireTriggerHeld = false;
     this.isAds = false;
     this.dragLookActive = false;
+    this.touchLookId = null;
+    this.vehGasHeld = false;
+    this.vehBrakeHeld = false;
+    this.vehHandbrakeHeld = false;
   }
 
-  // Public helper for touch camera look pad in HUD
   public addLookDelta(dx: number, dy: number) {
     if (this.mode !== 'playing') return;
-    const sens = (this.isAds ? 0.0022 : 0.0044) * this.motionSettings.aimSensitivity;
+    if (this.activeVehicle) {
+      this.vehCamYawOffset = THREE.MathUtils.clamp(this.vehCamYawOffset - dx * 0.005, -2.2, 2.2);
+      this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + dy * 0.0035, -0.35, 0.55);
+      return;
+    }
+    const isSniperAds = this.isAds && WEAPONS[this.activeWeapon].hasScope;
+    const sensX = (isSniperAds ? 0.00105 : this.isAds ? 0.0024 : 0.0068) * this.motionSettings.aimSensitivity;
+    const sensY = (isSniperAds ? 0.0009 : this.isAds ? 0.0021 : 0.0058) * this.motionSettings.aimSensitivity;
     const ySign = this.motionSettings.invertY ? -1 : 1;
-    this.heroYaw -= dx * sens;
-    this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + dy * sens * ySign, -0.78, 0.78);
+    this.heroYaw -= dx * sensX;
+    this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + dy * sensY * ySign, -1.12, 1.05);
   }
 
   // =========================================================================
@@ -1124,11 +1668,39 @@ export class UnderworldEngine {
   private startLoop() {
     const tick = () => {
       if (this.disposed) return;
+      if (this.pageHidden) {
+        this.frameId = requestAnimationFrame(tick);
+        return;
+      }
       const now = performance.now();
-      const rawDt = (now - this.lastFrameMs) / 1000;
+      const rawMs = now - this.lastFrameMs;
+      const rawDt = rawMs / 1000;
       this.lastFrameMs = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
       this.clockTime += dt;
+
+      // Adaptive FPS governor (Unreal TSR / Unity Dynamic Resolution style)
+      if (!this.isSoftwareGl && rawMs > 0 && rawMs < 250) {
+        this.avgFrameMs = this.avgFrameMs * 0.9 + rawMs * 0.1;
+        this.perfSampleFrames++;
+        if (this.perfAdjustCooldown > 0) this.perfAdjustCooldown -= dt;
+        if (this.perfSampleFrames > 45 && this.perfAdjustCooldown <= 0) {
+          this.perfSampleFrames = 0;
+          if (this.avgFrameMs > 23 && this.renderScale > 0.7) {
+            if (this.useComposer) {
+              this.useComposer = false;
+            } else {
+              this.renderScale = Math.max(0.7, this.renderScale - 0.12);
+              this.applyRenderResolution();
+            }
+            this.perfAdjustCooldown = 2.0;
+          } else if (this.avgFrameMs < 14.5 && this.renderScale < 1.0) {
+            this.renderScale = Math.min(1.0, this.renderScale + 0.08);
+            this.applyRenderResolution();
+            this.perfAdjustCooldown = 3.0;
+          }
+        }
+      }
 
       if (this.hitstopTimer > 0) {
         this.hitstopTimer -= dt;
@@ -1136,7 +1708,17 @@ export class UnderworldEngine {
         this.stepSimulation(dt);
       }
 
-      if (this.composer) {
+      // Throttled shadow map updates (50-67% GPU savings with crisp shadows)
+      if (this.renderer.shadowMap.enabled) {
+        this.shadowFrameCounter++;
+        const shadowStride = this.isMobileTier ? 3 : 2;
+        if (this.forceShadowRefresh || this.shadowFrameCounter % shadowStride === 0) {
+          this.forceShadowRefresh = false;
+          this.renderer.shadowMap.needsUpdate = true;
+        }
+      }
+
+      if (this.composer && this.useComposer) {
         if (this.gradePass) {
           this.gradePass.uniforms.uTime.value = this.clockTime;
         }
@@ -1244,7 +1826,7 @@ export class UnderworldEngine {
     // Smoothly recover subtle vertical recoil kick after firing stops
     if (this.recoilRecoverPitch > 0.0005 && !this.fireTriggerHeld) {
       const rec = Math.min(this.recoilRecoverPitch, dt * 0.28);
-      this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + rec, -0.78, 0.78);
+      this.heroPitch = THREE.MathUtils.clamp(this.heroPitch + rec, -1.12, 1.05);
       this.recoilRecoverPitch -= rec;
     }
     this.heroMeleeTimer = Math.max(0, this.heroMeleeTimer - dt);
@@ -1259,21 +1841,28 @@ export class UnderworldEngine {
       }
     }
 
-    this.updateHero(dt);
-    this.updateWeaponSystem(dt);
+    if (this.activeVehicle) {
+      this.updateVehicle(dt);
+    } else {
+      this.updateHero(dt);
+      this.updateWeaponSystem(dt);
+    }
     this.updateMissionLogic(dt);
     this.updateEnemies(dt);
     this.updateCivilians(dt);
     this.updateLoots(dt);
+    this.updateProtectedBoxes(dt);
+    this.updateGrenades(dt);
+    this.updateRain(dt);
     this.updateCamera(dt);
 
     // Keep shadow frustum tight around player for razor shadows
     this.sunLight.position.set(this.heroPos.x - 36, 62, this.heroPos.z + 34);
     this.sunLight.target.position.copy(this.heroPos);
 
-    // Throttle React HUD updates (~15Hz) so React never touches 60fps loop
+    // Throttle React HUD updates (10Hz) so React never touches the 60fps 3D loop
     this.hudTimer += dt;
-    if (this.hudTimer >= 0.065) {
+    if (this.hudTimer >= 0.1) {
       this.hudTimer = 0;
       this.pushHud();
     }
@@ -1422,57 +2011,249 @@ export class UnderworldEngine {
     }
   }
 
-  private getWalkableHeightAt(x: number, z: number): number {
-    // Bridge deck height override so player smoothly crosses Blackwater Creek
-    if (x > -16.8 && x < 0.8 && (Math.abs(z) < 3.0 || Math.abs(z - 36) < 4.8)) {
-      return 0.32;
-    }
-    const base = this.world.groundHeightAt(x, z);
-    for (const b of this.world.buildings) {
-      if (x >= b.bounds.minX && x <= b.bounds.maxX && z >= b.bounds.minZ && z <= b.bounds.maxZ) {
-        return Math.max(base, b.floorY);
-      }
-    }
-    return base;
-  }
+  private updateVehicle(dt: number) {
+    const car = this.activeVehicle;
+    if (!car) return;
 
-  private resolveCircleColliders(nx: number, nz: number, radius: number, outPos: THREE.Vector3) {
-    let x = nx;
-    let z = nz;
-    const modColliders = this.modRuntime.getAllColliders();
-    const lists: ColliderBox[][] = [this.world.colliders];
-    if (modColliders.length > 0) lists.push(modColliders);
-    if (this.sceneObjectColliders.length > 0) lists.push(this.sceneObjectColliders);
-    for (const list of lists) {
-      for (const c of list) {
-      const closestX = THREE.MathUtils.clamp(x, c.minX, c.maxX);
-      const closestZ = THREE.MathUtils.clamp(z, c.minZ, c.maxZ);
-      const dx = x - closestX;
-      const dz = z - closestZ;
-      const distSq = dx * dx + dz * dz;
-      if (distSq < radius * radius) {
-        const dist = Math.sqrt(distSq);
-        if (dist > 0.0001) {
-          const push = radius - dist;
-          x += (dx / dist) * push;
-          z += (dz / dist) * push;
-        } else {
-          // Push out nearest face
-          const l = Math.abs(x - c.minX);
-          const r = Math.abs(c.maxX - x);
-          const t = Math.abs(z - c.minZ);
-          const b = Math.abs(c.maxZ - z);
-          const m = Math.min(l, r, t, b);
-          if (m === l) x = c.minX - radius;
-          else if (m === r) x = c.maxX + radius;
-          else if (m === t) z = c.minZ - radius;
-          else z = c.maxZ + radius;
+    const kbFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+    const touchThrottle = (this.vehGasHeld ? 1 : 0) - (this.vehBrakeHeld ? 1 : 0);
+    const joyThrottle = Math.abs(this.joyY) > 0.18 ? this.joyY : 0;
+    const throttle = THREE.MathUtils.clamp(kbFwd !== 0 ? kbFwd : touchThrottle !== 0 ? touchThrottle : joyThrottle, -1, 1);
+
+    const kbSteer = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
+    const steerInput = THREE.MathUtils.clamp(kbSteer !== 0 ? kbSteer : -this.joyX, -1, 1);
+    const handbrake = this.vehHandbrakeHeld || this.keys.has('Space');
+
+    const prevSpeed = car.speed;
+    if (throttle > 0.05) {
+      car.speed += car.accel * throttle * dt;
+    } else if (throttle < -0.05) {
+      if (car.speed > 1.2) {
+        car.speed -= car.accel * 1.9 * dt; // crisp braking
+      } else {
+        car.speed += car.accel * 0.65 * throttle * dt; // reverse gear
+      }
+    } else {
+      const drag = Math.exp(-2.4 * dt);
+      car.speed *= drag;
+      if (Math.abs(car.speed) < 0.08) car.speed = 0;
+    }
+    if (handbrake) {
+      car.speed *= Math.exp(-4.5 * dt);
+    }
+    car.speed = THREE.MathUtils.clamp(car.speed, -10.5, car.maxSpeed);
+
+    // Responsive speed-sensitive steering (extra slip angle while drifting!)
+    const targetSteer = steerInput * 0.56;
+    car.steerAngle = THREE.MathUtils.damp(car.steerAngle, targetSteer, 11, dt);
+    const speedFactor = THREE.MathUtils.clamp(Math.abs(car.speed) / 7.5, 0, 1);
+    const turnDir = car.speed >= 0 ? 1 : -1;
+    const driftBoost = handbrake && Math.abs(car.speed) > 6 ? 1.55 : 1.0;
+    car.yaw += car.steerAngle * 2.55 * speedFactor * turnDir * driftBoost * dt;
+
+    // Move along vehicle forward axis (+Z local)
+    const fwdX = Math.sin(car.yaw);
+    const fwdZ = Math.cos(car.yaw);
+    const nextX = car.pos.x + fwdX * car.speed * dt;
+    const nextZ = car.pos.z + fwdZ * car.speed * dt;
+
+    _v1.set(nextX, car.pos.y, nextZ);
+    this.resolveCircleColliders(nextX, nextZ, Math.max(1.2, car.halfWidth + 0.18), _v1, car.pos.y, car.collider);
+    const hitDist = Math.hypot(_v1.x - nextX, _v1.z - nextZ);
+    if (hitDist > 0.03) {
+      car.speed *= 0.42; // scrape/bounce loss without sticking
+      this.camShake = Math.max(this.camShake, Math.min(0.35, hitDist * 0.8));
+    }
+    car.pos.x = _v1.x;
+    car.pos.z = _v1.z;
+
+    // Clamp to expanded map radius
+    const maxR = this.modRuntime.getPlayRadius();
+    const r = Math.hypot(car.pos.x, car.pos.z);
+    if (r > maxR) {
+      const k = maxR / r;
+      car.pos.x *= k;
+      car.pos.z *= k;
+      car.speed *= 0.5;
+    }
+
+    // Multi-level height & slope pitch (drives smoothly down ramp into Underground Bunker!)
+    const prevY = car.pos.y;
+    const nextY = this.getWalkableHeightAt(car.pos.x, car.pos.z, prevY);
+    car.pos.y = THREE.MathUtils.damp(prevY, nextY, 16, dt);
+    const aheadY = this.getWalkableHeightAt(car.pos.x + fwdX * 1.6, car.pos.z + fwdZ * 1.6, car.pos.y);
+    const backY = this.getWalkableHeightAt(car.pos.x - fwdX * 1.6, car.pos.z - fwdZ * 1.6, car.pos.y);
+    const terrainPitch = THREE.MathUtils.clamp(-Math.atan2(aheadY - backY, 3.2), -0.35, 0.35);
+
+    // Body suspension squat / dive / corner roll
+    const accelG = THREE.MathUtils.clamp((car.speed - prevSpeed) / Math.max(0.008, dt), -25, 25);
+    car.bodyGroup.rotation.x = THREE.MathUtils.damp(car.bodyGroup.rotation.x, terrainPitch - accelG * 0.0022, 10, dt);
+    car.bodyGroup.rotation.z = THREE.MathUtils.damp(car.bodyGroup.rotation.z, -car.steerAngle * speedFactor * 0.095, 9, dt);
+
+    car.root.position.copy(car.pos);
+    car.root.rotation.y = car.yaw;
+
+    // Spin wheels & pivot front steering tires
+    const spinDelta = (car.speed * dt) / 0.37;
+    for (let i = 0; i < car.wheels.length; i++) {
+      car.wheels[i].rotation.x += spinDelta;
+    }
+    for (let i = 0; i < car.frontPivots.length; i++) {
+      car.frontPivots[i].rotation.y = car.steerAngle;
+    }
+
+    // Brake light flare
+    const isBraking = throttle < -0.1 || handbrake;
+    for (const m of car.brakeMats) {
+      m.emissiveIntensity = isBraking ? 3.2 : 1.05;
+    }
+
+    // Dynamic headlight spotlight following car nose
+    if (this.headlightSpot) {
+      this.headlightSpot.position.set(car.pos.x + fwdX * 2.2, car.pos.y + 1.15, car.pos.z + fwdZ * 2.2);
+      this.headlightSpot.target.position.set(car.pos.x + fwdX * 26, car.pos.y + 0.1, car.pos.z + fwdZ * 26);
+      this.headlightSpot.target.updateMatrixWorld();
+      const nightOrBunker = this.worldMood.timeOfDay !== 'day' || this.world.isUndergroundAt(car.pos.x, car.pos.z, car.pos.y);
+      this.headlightSpot.intensity = nightOrBunker ? 62 : 14;
+    }
+
+    // Drift tire smoke puffs
+    if ((handbrake || Math.abs(car.steerAngle) > 0.36) && Math.abs(car.speed) > 9 && Math.random() < 0.35) {
+      this.vfx.spawnBurst(_v1.set(car.pos.x - fwdX * 1.4, car.pos.y + 0.18, car.pos.z - fwdZ * 1.4), 2, 0x9aa4ad, 1.4, 0.4, 1.2, 0.25);
+    }
+
+    // High-speed vehicle ramming against enemies!
+    if (Math.abs(car.speed) > 6.5) {
+      for (const e of this.enemies) {
+        if (e.state === 'dead') continue;
+        if (Math.abs(e.pos.y - car.pos.y) > 2.2) continue;
+        const dx = e.pos.x - car.pos.x;
+        const dz = e.pos.z - car.pos.z;
+        if (dx * dx + dz * dz < 6.2) {
+          this.vfx.spawnBurst(_v1.set(e.pos.x, e.pos.y + 1.0, e.pos.z), 5, 0xd9a773, 2.8, 0.25, 2.6, 0.22);
+          this.damageEnemy(e, Math.abs(car.speed) * 14, false);
+          car.speed *= 0.85;
+          this.hitstopTimer = Math.max(this.hitstopTimer, 0.035);
+          this.camShake = Math.max(this.camShake, 0.32);
         }
       }
     }
+
+    // Sync hero position & camera yaw gently behind car
+    this.heroPos.copy(car.pos);
+    this.heroYaw = car.yaw + Math.PI + this.vehCamYawOffset;
+    if (Math.abs(car.speed) > 2.5 && this.touchLookId === null && !this.dragLookActive) {
+      this.vehCamYawOffset = THREE.MathUtils.damp(this.vehCamYawOffset, 0, 2.2, dt);
     }
-    outPos.x = x;
-    outPos.z = z;
+    this.syncVehicleCollider(car);
+    this.audio.updateEngine(Math.abs(car.speed) / car.maxSpeed, throttle);
+  }
+
+  private updateRain(dt: number) {
+    if (!this.rainPoints || !this.rainPosAttr) return;
+    const zone = this.world.getZoneLabel(this.heroPos.x, this.heroPos.z, this.heroPos.y);
+    const hideRain = zone.insideBuilding !== null || zone.underground || this.worldMood.timeOfDay === 'day';
+    this.rainPoints.visible = !hideRain;
+    if (hideRain) return;
+
+    this.rainPoints.position.set(this.heroPos.x, this.heroPos.y, this.heroPos.z);
+    const arr = this.rainPosAttr.array as Float32Array;
+    for (let i = 0; i < arr.length; i += 3) {
+      arr[i + 1] -= 24 * dt;
+      arr[i] += 2.2 * dt;
+      if (arr[i + 1] < -1.5) {
+        arr[i + 1] = 24;
+        arr[i] = (Math.random() - 0.5) * 68;
+        arr[i + 2] = (Math.random() - 0.5) * 68;
+      }
+    }
+    this.rainPosAttr.needsUpdate = true;
+  }
+
+  private getWalkableHeightAt(x: number, z: number, currentY?: number): number {
+    return this.world.walkableHeightAt(x, z, currentY !== undefined ? currentY : this.heroPos.y);
+  }
+
+  private resolveSingleCollider(x: number, z: number, radius: number, c: ColliderBox, out: { x: number; z: number }, entityY = 0) {
+    // Height-aware check: underground actors don't hit surface walls and vice versa!
+    if (entityY > c.maxY + 0.12 || entityY + 1.55 < c.minY) return false;
+    const closestX = THREE.MathUtils.clamp(x, c.minX, c.maxX);
+    const closestZ = THREE.MathUtils.clamp(z, c.minZ, c.maxZ);
+    const dx = x - closestX;
+    const dz = z - closestZ;
+    const distSq = dx * dx + dz * dz;
+    if (distSq < radius * radius) {
+      const dist = Math.sqrt(distSq);
+      if (dist > 0.0001) {
+        const push = radius - dist;
+        out.x = x + (dx / dist) * push;
+        out.z = z + (dz / dist) * push;
+      } else {
+        const l = Math.abs(x - c.minX);
+        const r = Math.abs(c.maxX - x);
+        const t = Math.abs(z - c.minZ);
+        const b = Math.abs(c.maxZ - z);
+        const m = Math.min(l, r, t, b);
+        if (m === l) out.x = c.minX - radius;
+        else if (m === r) out.x = c.maxX + radius;
+        else if (m === t) out.z = c.minZ - radius;
+        else out.z = c.maxZ + radius;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private resolveCircleColliders(
+    nx: number,
+    nz: number,
+    radius: number,
+    outPos: THREE.Vector3,
+    entityY?: number,
+    skipCollider?: ColliderBox
+  ) {
+    const ey = entityY !== undefined ? entityY : this.heroPos.y;
+    _colOut.x = nx;
+    _colOut.z = nz;
+    const cs = this.spatialCellSize;
+    const worldList = this.world.colliders;
+    const stamp = ++this.queryStamp;
+
+    // 2D spatial hash broadphase: checks only 1-4 nearby cells instead of 400+ colliders!
+    const cx0 = Math.floor((nx - radius) / cs);
+    const cx1 = Math.floor((nx + radius) / cs);
+    const cz0 = Math.floor((nz - radius) / cs);
+    const cz1 = Math.floor((nz + radius) / cs);
+    for (let gx = cx0; gx <= cx1; gx++) {
+      for (let gz = cz0; gz <= cz1; gz++) {
+        const bucket = this.colliderGrid.get((gx + 512) * 1024 + (gz + 512));
+        if (!bucket) continue;
+        for (let bi = 0; bi < bucket.length; bi++) {
+          const idx = bucket[bi];
+          if (this.colliderStamp[idx] === stamp) continue;
+          this.colliderStamp[idx] = stamp;
+          this.resolveSingleCollider(_colOut.x, _colOut.z, radius, worldList[idx], _colOut, ey);
+        }
+      }
+    }
+
+    // Dynamic vehicle colliders (always accurate after driving/parking!)
+    for (let i = 0; i < this.world.vehicles.length; i++) {
+      const vc = this.world.vehicles[i].collider;
+      if (vc === skipCollider) continue;
+      this.resolveSingleCollider(_colOut.x, _colOut.z, radius, vc, _colOut, ey);
+    }
+
+    const modColliders = this.modRuntime.getAllColliders();
+    for (let i = 0; i < modColliders.length; i++) {
+      this.resolveSingleCollider(_colOut.x, _colOut.z, radius, modColliders[i], _colOut, ey);
+    }
+    const objColliders = this.sceneObjectColliders;
+    for (let i = 0; i < objColliders.length; i++) {
+      this.resolveSingleCollider(_colOut.x, _colOut.z, radius, objColliders[i], _colOut, ey);
+    }
+    outPos.x = _colOut.x;
+    outPos.z = _colOut.z;
   }
 
   private updateWeaponSystem(dt: number) {
@@ -1516,12 +2297,16 @@ export class UnderworldEngine {
       this.ammoInMag[this.activeWeapon] -= 1;
     }
     this.fireCooldown = 1 / w.fireRate;
-    this.heroRecoil = Math.min(1, this.heroRecoil + 0.85);
-    const kick = w.recoilKick * 0.34 * this.motionSettings.recoilMult;
-    this.heroPitch = THREE.MathUtils.clamp(this.heroPitch - kick, -0.78, 0.78);
-    this.recoilRecoverPitch = Math.min(0.16, this.recoilRecoverPitch + kick * 0.85);
-    // Controlled subtle camera shake — eliminates wild sideways jitter during full-auto fire
-    this.camShake = Math.max(this.camShake, w.recoilKick * 1.45 * this.motionSettings.recoilMult);
+    this.heroRecoil = Math.min(1, this.heroRecoil + (this.isAds ? 0.42 : 0.82));
+    const adsStability = this.isAds ? (w.hasScope ? 0.34 : 0.46) : 1.0;
+    const kick = w.recoilKick * 0.3 * adsStability * this.motionSettings.recoilMult;
+    this.heroPitch = THREE.MathUtils.clamp(this.heroPitch - kick, -1.12, 1.05);
+    this.recoilRecoverPitch = Math.min(0.14, this.recoilRecoverPitch + kick * 0.95);
+    // Ultra-stable camera during ADS weapon-sight aiming (minimal shake!)
+    this.camShake = Math.max(
+      this.camShake,
+      w.recoilKick * (this.isAds ? 0.32 : 1.35) * this.motionSettings.recoilMult
+    );
     this.audio.playGunshot(this.activeWeapon, 1);
 
     // Aim ray dead-center from camera crosshair
@@ -1588,7 +2373,7 @@ export class UnderworldEngine {
         _box.max.set(c.maxX, c.maxY, c.maxZ);
         if (_ray.intersectBox(_box, _hitPt)) {
           const d = rayOrigin.distanceTo(_hitPt);
-          if (d < bestDist && d > 1.2) {
+          if (d < bestDist && d > 0.35) {
             bestDist = d;
             hitPoint.copy(_hitPt);
           }
@@ -1777,11 +2562,40 @@ export class UnderworldEngine {
     }
   }
 
+  private collectProtectedBox(bx: ProtectedBoxEntity) {
+    if (bx.collected) return;
+    bx.collected = true;
+    bx.mesh.visible = false;
+    this.intelCollected += 1;
+    this.score += 250;
+    this.coins += 40;
+    this.medkits += 1;
+    this.grenadesCount += 1;
+    WEAPON_ORDER.forEach((wid) => {
+      this.ammoReserve[wid] = Math.min(
+        WEAPONS[wid].maxReserve,
+        this.ammoReserve[wid] + WEAPONS[wid].magSize
+      );
+    });
+    this.audio.playPickup();
+    this.vfx.spawnBurst(_v1.set(bx.pos.x, bx.pos.y + 0.5, bx.pos.z), 16, 0xffd066, 4.2, 0.7, 7, 0.55);
+    const got = this.boxes.filter((b) => b.collected).length;
+    this.showBanner(`Box ${got}/${this.boxes.length} secured! (+40 Coins, +1 Medkit, +1 Grenade)`, 2.8);
+    this.checkVictory();
+    this.pushHud();
+  }
+
   private checkVictory() {
     const alive = this.enemies.filter((e) => e.state !== 'dead').length;
-    if (alive === 0 && this.mode === 'playing') {
+    const boxesLeft = this.boxes.filter((b) => !b.collected).length;
+    if (alive === 0 && boxesLeft === 0 && this.mode === 'playing') {
       this.phase = 'cleared';
       this.mode = 'victory';
+      const baseReward = 150 + this.level * 75;
+      const stealthCoins = this.stealthBonus ? 100 : 0;
+      const hsCoins = this.headshots * 10;
+      this.levelRewardCoins = baseReward + stealthCoins + hsCoins;
+      this.coins += this.levelRewardCoins;
       if (this.stealthBonus) this.score += 400;
       const bestScore = Math.max(this.records.bestScore, this.score);
       const bestKills = Math.max(this.records.bestKills, this.kills);
@@ -1789,13 +2603,22 @@ export class UnderworldEngine {
         this.records.bestTime === null
           ? Math.round(this.elapsedTime)
           : Math.min(this.records.bestTime, Math.round(this.elapsedTime));
-      this.records = { bestScore, bestKills, bestTime };
+      this.records = {
+        bestScore,
+        bestKills,
+        bestTime,
+        coins: this.coins,
+        highestLevel: Math.max(this.records.highestLevel, this.level + 1),
+      };
       saveRecords(this.records);
       this.clearHeldInputs();
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock();
       }
+      this.audio.playPickup();
       this.pushHud();
+    } else if (alive === 0 && boxesLeft > 0 && this.mode === 'playing') {
+      this.showBanner(`All enemies down! Collect ${boxesLeft} remaining box(es) to clear Level ${this.level}`, 3.5);
     }
   }
 
@@ -1922,7 +2745,7 @@ export class UnderworldEngine {
         }
       }
 
-      e.pos.y = this.getWalkableHeightAt(e.pos.x, e.pos.z);
+      e.pos.y = this.getWalkableHeightAt(e.pos.x, e.pos.z, e.pos.y);
       e.rig.root.position.copy(e.pos);
       e.rig.root.rotation.y = e.yaw;
       e.animPhase += dt * (moveSpeed > 0.2 ? 2.5 + moveSpeed * 1.9 : 1.4);
@@ -1944,10 +2767,11 @@ export class UnderworldEngine {
 
   private enemyFire(e: EnemyEntity) {
     e.rig.muzzlePoint.getWorldPosition(_v2);
-    _v1.copy(this.heroPos).add(new THREE.Vector3(0, 1.15, 0));
+    // Crouching lowers player target profile so crates, barrels & cars genuinely block enemy shots!
+    const targetH = this.isCrouching ? 0.72 : 1.18;
+    _v1.set(this.heroPos.x, this.heroPos.y + targetH, this.heroPos.z);
     const dist = _v2.distanceTo(_v1);
     const dir = _v3.subVectors(_v1, _v2).normalize();
-    // Spread makes dodging & cover meaningful
     dir.x += (Math.random() - 0.5) * 0.085;
     dir.y += (Math.random() - 0.5) * 0.055;
     dir.z += (Math.random() - 0.5) * 0.085;
@@ -1956,7 +2780,7 @@ export class UnderworldEngine {
     this.vfx.spawnMuzzle(_v2, dir, 0.8);
     this.audio.playGunshot(e.weaponId, Math.max(0.18, 1 - dist / 75));
 
-    // Check if wall/cover blocks the enemy bullet
+    // Cover & wall raycast (lowers min threshold to 0.35m so hugging crates/cars blocks incoming bullets!)
     _ray.set(_v2, dir);
     let hitWallDist = dist;
     const modColEnemy = this.modRuntime.getAllColliders();
@@ -1970,7 +2794,7 @@ export class UnderworldEngine {
         _box.max.set(c.maxX, c.maxY, c.maxZ);
         if (_ray.intersectBox(_box, _hitPt)) {
           const wd = _v2.distanceTo(_hitPt);
-          if (wd < hitWallDist && wd > 0.6) {
+          if (wd < hitWallDist && wd > 0.35) {
             hitWallDist = wd;
           }
         }
@@ -2005,7 +2829,13 @@ export class UnderworldEngine {
       this.mode = 'gameover';
       const bestScore = Math.max(this.records.bestScore, this.score);
       const bestKills = Math.max(this.records.bestKills, this.kills);
-      this.records = { bestScore, bestKills, bestTime: this.records.bestTime };
+      this.records = {
+        bestScore,
+        bestKills,
+        bestTime: this.records.bestTime,
+        coins: this.coins,
+        highestLevel: Math.max(this.records.highestLevel, this.level),
+      };
       saveRecords(this.records);
       this.clearHeldInputs();
       if (document.pointerLockElement === this.renderer.domElement) {
@@ -2114,9 +2944,14 @@ export class UnderworldEngine {
         l.mesh.visible = false;
         this.audio.playPickup();
         if (l.kind === 'medkit') {
-          this.health = Math.min(this.maxHealth, this.health + 45);
-          this.armor = Math.min(100, this.armor + 25);
-          this.showBanner('Medkit & Armor recovered', 2.0);
+          this.medkits += 1;
+          if (this.health < this.maxHealth * 0.65) {
+            this.health = Math.min(this.maxHealth, this.health + 30);
+          }
+          this.showBanner('Medkit added (+1 Medkit)', 2.0);
+        } else if (l.kind === 'grenade') {
+          this.grenadesCount += 2;
+          this.showBanner('Frag Grenades picked up (+2)', 2.0);
         } else if (l.kind === 'ammo') {
           WEAPON_ORDER.forEach((wid) => {
             this.ammoReserve[wid] = Math.min(WEAPONS[wid].maxReserve, this.ammoReserve[wid] + Math.round(WEAPONS[wid].magSize * 1.5));
@@ -2125,19 +2960,134 @@ export class UnderworldEngine {
         } else {
           this.intelCollected += 1;
           this.score += 300;
-          this.showBanner('Syndicate Intel secured (+300)', 2.4);
+          this.coins += 25;
+          this.showBanner('Syndicate Intel secured (+300, +25 Coins)', 2.4);
         }
         this.vfx.spawnBurst(l.pos, 10, 0xffe296, 3.2, 0.55, 6, 0.4);
       }
     }
   }
 
+  private updateProtectedBoxes(dt: number) {
+    for (let i = 0; i < this.boxes.length; i++) {
+      const bx = this.boxes[i];
+      if (bx.collected) continue;
+      bx.phase += dt * 3.0;
+      bx.halo.scale.setScalar(1 + Math.sin(bx.phase) * 0.14);
+      if (bx.pos.distanceToSquared(this.heroPos) < 5.8) {
+        this.collectProtectedBox(bx);
+      }
+    }
+  }
+
+  private updateGrenades(dt: number) {
+    for (let i = this.grenadesLive.length - 1; i >= 0; i--) {
+      const gr = this.grenadesLive[i];
+      gr.fuse -= dt;
+      gr.tipMat.color.setHex(Math.sin(gr.fuse * 26) > 0 ? 0xff2b20 : 0xffcc66);
+      gr.vel.y -= 18.5 * dt;
+      gr.pos.addScaledVector(gr.vel, dt);
+      gr.mesh.rotation.x += dt * 9;
+      gr.mesh.rotation.z += dt * 6;
+
+      // Ground bounce
+      const gy = this.world.groundHeightAt(gr.pos.x, gr.pos.z) + 0.12;
+      if (gr.pos.y < gy) {
+        gr.pos.y = gy;
+        gr.vel.y = Math.abs(gr.vel.y) * 0.36;
+        gr.vel.x *= 0.62;
+        gr.vel.z *= 0.62;
+      }
+
+      // Simple wall/cover bounce
+      _colOut.x = gr.pos.x;
+      _colOut.z = gr.pos.z;
+      this.resolveCircleColliders(gr.pos.x, gr.pos.z, 0.16, _v1);
+      if (Math.abs(_v1.x - gr.pos.x) > 0.01) {
+        gr.pos.x = _v1.x;
+        gr.vel.x *= -0.45;
+      }
+      if (Math.abs(_v1.z - gr.pos.z) > 0.01) {
+        gr.pos.z = _v1.z;
+        gr.vel.z *= -0.45;
+      }
+
+      gr.mesh.position.copy(gr.pos);
+
+      if (gr.fuse <= 0) {
+        this.detonateGrenade(gr);
+        this.scene.remove(gr.mesh);
+        this.grenadesLive.splice(i, 1);
+      }
+    }
+  }
+
+  private detonateGrenade(gr: GrenadeEntity) {
+    this.audio.playExplosion();
+    this.vfx.spawnBurst(gr.pos, 26, 0xff7b29, 8.8, 0.78, 12, 0.62);
+    this.vfx.spawnBurst(gr.pos, 16, 0xffe285, 6.2, 0.55, 8, 0.45);
+    this.camShake = Math.max(this.camShake, 0.55);
+    this.broadcastNoise(gr.pos, 95);
+
+    const blastR = 10.5;
+    for (const e of this.enemies) {
+      if (e.state === 'dead') continue;
+      const d = e.pos.distanceTo(gr.pos);
+      if (d <= blastR) {
+        const dmg = 165 * (1 - d / (blastR * 1.15));
+        this.damageEnemy(e, Math.max(30, dmg), d < 3.2);
+      }
+    }
+    // Mild self-damage only if standing right on top of the grenade
+    const heroD = this.heroPos.distanceTo(gr.pos);
+    if (heroD < 4.5) {
+      this.damageHero(22 * (1 - heroD / 5.0));
+    }
+  }
+
   private updateCamera(dt: number) {
+    if (this.activeVehicle) {
+      const car = this.activeVehicle;
+      const targetFov = THREE.MathUtils.clamp(62 + Math.abs(car.speed) * 0.45, 62, 76);
+      const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 7, dt);
+      if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+        this.camera.fov = nextFov;
+        this.camera.updateProjectionMatrix();
+      }
+      const viewYaw = car.yaw + this.vehCamYawOffset;
+      const dist = this.world.isUndergroundAt(car.pos.x, car.pos.z, car.pos.y) ? 6.6 : 7.8;
+      const hOff = this.world.isUndergroundAt(car.pos.x, car.pos.z, car.pos.y) ? 2.55 : 3.25;
+      _camGoal.set(
+        car.pos.x - Math.sin(viewYaw) * dist,
+        car.pos.y + hOff + Math.sin(this.heroPitch) * 2.2,
+        car.pos.z - Math.cos(viewYaw) * dist
+      );
+      if (this.world.isUndergroundAt(car.pos.x, car.pos.z, car.pos.y)) {
+        _camGoal.y = Math.min(_camGoal.y, BUNKER_BOUNDS.ceilingY - 0.55);
+      }
+      this.camPos.lerp(_camGoal, 1 - Math.exp(-11 * dt));
+      if (this.camShake > 0.005) {
+        this.camPos.y += (Math.random() - 0.5) * this.camShake * 0.09;
+      }
+      _lookGoal.set(
+        car.pos.x + Math.sin(car.yaw) * 4.5,
+        car.pos.y + 1.25,
+        car.pos.z + Math.cos(car.yaw) * 4.5
+      );
+      this.camLook.lerp(_lookGoal, 1 - Math.exp(-14 * dt));
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      return;
+    }
+
     const w = WEAPONS[this.activeWeapon];
     const isFpp = this.motionSettings.cameraMode === 'fpp';
     const targetFov = this.isAds ? w.adsFov : isFpp ? 68 : 60;
-    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 13, dt);
-    this.camera.updateProjectionMatrix();
+    const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 13, dt);
+    if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
 
     const sinY = Math.sin(this.heroYaw);
     const cosY = Math.cos(this.heroYaw);
@@ -2154,7 +3104,8 @@ export class UnderworldEngine {
       );
       this.camPos.copy(_camGoal);
       if (this.camShake > 0.005) {
-        this.camPos.y += (Math.random() - 0.5) * this.camShake * 0.05;
+        const shakeScale = this.isAds ? 0.012 : 0.045;
+        this.camPos.y += (Math.random() - 0.5) * this.camShake * shakeScale;
       }
       _lookGoal.set(
         this.camPos.x - sinY * cosP * 24,
@@ -2184,9 +3135,14 @@ export class UnderworldEngine {
         )
       );
 
-    // Clamp camera above ground so it never clips under terrain
-    const camFloor = this.world.groundHeightAt(_camGoal.x, _camGoal.z) + 0.45;
-    if (_camGoal.y < camFloor) _camGoal.y = camFloor;
+    // Clamp camera above ground (or under ceiling when in Underground Bunker!)
+    if (this.world.isUndergroundAt(this.heroPos.x, this.heroPos.z, this.heroPos.y)) {
+      _camGoal.y = Math.min(_camGoal.y, BUNKER_BOUNDS.ceilingY - 0.55);
+      _camGoal.y = Math.max(_camGoal.y, BUNKER_BOUNDS.floorY + 0.45);
+    } else {
+      const camFloor = this.world.groundHeightAt(_camGoal.x, _camGoal.z) + 0.45;
+      if (_camGoal.y < camFloor) _camGoal.y = camFloor;
+    }
 
     this.camPos.lerp(_camGoal, 1 - Math.exp(-22 * dt));
     if (this.camShake > 0.005) {
@@ -2205,23 +3161,44 @@ export class UnderworldEngine {
   }
 
   private pushHud() {
-    const aliveEnemies = this.enemies.filter((e) => e.state !== 'dead');
-    const zone = this.world.getZoneLabel(this.heroPos.x, this.heroPos.z);
+    const aliveEnemies = this.aliveEnemiesBuf;
+    aliveEnemies.length = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const en = this.enemies[i];
+      if (en.state !== 'dead') aliveEnemies.push(en);
+    }
+    const zone = this.world.getZoneLabel(this.heroPos.x, this.heroPos.z, this.heroPos.y);
 
-    // Objective target & bearing
+    // Objective target & bearing (points to remaining protected boxes or enemies!)
+    const boxesCollected = this.boxes.filter((b) => b.collected).length;
+    const boxesTotal = this.boxes.length;
     let targetPos = this.supplier.pos;
-    let objLabel = 'Locate the Supplier in the forest';
+    let objLabel = 'Find Supplier & 3 protected boxes';
     if (this.phase === 'shadow') {
       targetPos = this.supplier.pos;
-      objLabel = 'Follow Supplier to Dealer Depot';
+      objLabel = `Follow Supplier · Boxes ${boxesCollected}/${boxesTotal}`;
     } else if (this.phase === 'ambush') {
-      objLabel = `Eliminate Syndicate (${aliveEnemies.length} left)`;
-      let nearestDist = Infinity;
-      for (const e of aliveEnemies) {
-        const d = e.pos.distanceTo(this.heroPos);
-        if (d < nearestDist) {
-          nearestDist = d;
-          targetPos = e.pos;
+      if (aliveEnemies.length > 0) {
+        objLabel = `Clear Hostiles (${aliveEnemies.length}) · Boxes ${boxesCollected}/${boxesTotal}`;
+        let nearestDistSq = Infinity;
+        for (let i = 0; i < aliveEnemies.length; i++) {
+          const e = aliveEnemies[i];
+          const dSq = e.pos.distanceToSquared(this.heroPos);
+          if (dSq < nearestDistSq) {
+            nearestDistSq = dSq;
+            targetPos = e.pos;
+          }
+        }
+      } else {
+        objLabel = `Collect Remaining Boxes (${boxesCollected}/${boxesTotal})`;
+        let nearestDistSq = Infinity;
+        for (const bx of this.boxes) {
+          if (bx.collected) continue;
+          const dSq = bx.pos.distanceToSquared(this.heroPos);
+          if (dSq < nearestDistSq) {
+            nearestDistSq = dSq;
+            targetPos = bx.pos;
+          }
         }
       }
     }
@@ -2234,28 +3211,62 @@ export class UnderworldEngine {
     while (bearing > Math.PI) bearing -= Math.PI * 2;
     while (bearing < -Math.PI) bearing += Math.PI * 2;
 
-    // Context prompt (door / takedown)
+    // Context prompt (vehicle / box / door / takedown)
     let promptText: string | null = null;
-    for (const b of this.world.buildings) {
-      for (const leaf of b.doorLeaves) {
-        if (leaf.worldPos.distanceTo(this.heroPos) < 2.8) {
-          promptText = leaf.isOpen ? '[F] Close Door' : '[F] Open Door';
+    if (this.activeVehicle) {
+      promptText = `[F] Exit ${this.activeVehicle.name}`;
+    } else {
+      for (const bx of this.boxes) {
+        if (!bx.collected && bx.pos.distanceToSquared(this.heroPos) < 9.0) {
+          promptText = `[F] Collect ${bx.label}`;
           break;
         }
       }
-    }
-    if (!promptText) {
-      for (const e of aliveEnemies) {
-        if (e.pos.distanceTo(this.heroPos) < 2.8) {
-          promptText = e.state !== 'combat' ? '[F] Silent Takedown' : '[F] Melee Strike';
-          break;
+      if (!promptText) {
+        for (const v of this.world.vehicles) {
+          if (Math.abs(v.pos.y - this.heroPos.y) < 2.2 && Math.hypot(v.pos.x - this.heroPos.x, v.pos.z - this.heroPos.z) < 4.2) {
+            promptText = `[F] Drive ${v.name}`;
+            break;
+          }
+        }
+      }
+      for (let bi = 0; bi < this.world.buildings.length && !promptText; bi++) {
+        const b = this.world.buildings[bi];
+        for (let li = 0; li < b.doorLeaves.length; li++) {
+          const leaf = b.doorLeaves[li];
+          if (leaf.worldPos.distanceToSquared(this.heroPos) < 7.84) {
+            promptText = leaf.isOpen ? '[F] Close Door' : '[F] Open Door';
+            break;
+          }
+        }
+      }
+      if (!promptText) {
+        for (let i = 0; i < aliveEnemies.length; i++) {
+          const e = aliveEnemies[i];
+          if (e.pos.distanceToSquared(this.heroPos) < 7.84) {
+            promptText = e.state !== 'combat' ? '[F] Silent Takedown' : '[F] Melee Strike';
+            break;
+          }
         }
       }
     }
 
-    // Minimap entities
-    const minimapEntities: MinimapEntity[] = [];
-    for (const e of aliveEnemies) {
+    // Minimap entities (reused array buffer)
+    const minimapEntities = this.minimapEntitiesBuf;
+    minimapEntities.length = 0;
+    for (let i = 0; i < this.world.vehicles.length; i++) {
+      const v = this.world.vehicles[i];
+      if (v === this.activeVehicle) continue;
+      minimapEntities.push({ x: v.pos.x, z: v.pos.z, kind: 'vehicle' });
+    }
+    for (let i = 0; i < this.boxes.length; i++) {
+      const bx = this.boxes[i];
+      if (!bx.collected) {
+        minimapEntities.push({ x: bx.pos.x, z: bx.pos.z, kind: 'box' });
+      }
+    }
+    for (let i = 0; i < aliveEnemies.length; i++) {
+      const e = aliveEnemies[i];
       minimapEntities.push({
         x: e.pos.x,
         z: e.pos.z,
@@ -2263,10 +3274,12 @@ export class UnderworldEngine {
         alert: e.state === 'combat',
       });
     }
-    for (const c of this.civilians) {
+    for (let i = 0; i < this.civilians.length; i++) {
+      const c = this.civilians[i];
       minimapEntities.push({ x: c.pos.x, z: c.pos.z, kind: 'civilian' });
     }
-    for (const l of this.loots) {
+    for (let i = 0; i < this.loots.length; i++) {
+      const l = this.loots[i];
       if (!l.collected) minimapEntities.push({ x: l.pos.x, z: l.pos.z, kind: 'loot' });
     }
 
@@ -2321,6 +3334,17 @@ export class UnderworldEngine {
       bannerText: this.bannerText,
       cameraMode: this.motionSettings.cameraMode,
       timeOfDay: this.worldMood.timeOfDay,
+      level: this.level,
+      coins: this.coins,
+      levelRewardCoins: this.levelRewardCoins,
+      medkits: this.medkits,
+      grenades: this.grenadesCount,
+      boxesCollected,
+      boxesTotal,
+      inVehicle: this.activeVehicle !== null,
+      vehicleSpeedKmh: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0,
+      vehicleName: this.activeVehicle ? this.activeVehicle.name : null,
+      isUnderground: zone.underground,
     });
   }
 
@@ -2374,9 +3398,8 @@ export class UnderworldEngine {
         preset === 'day' ? '#c8dceb' : preset === 'twilight' ? '#4a3d3c' : '#101824'
       );
     }
-    for (const la of this.world.lightAnims) {
-      la.light.intensity = la.baseIntensity * spec.lampFactor;
-    }
+    this.world.setLampFactor(spec.lampFactor);
+    this.forceShadowRefresh = true;
     this.pushHud();
   }
 
@@ -2458,6 +3481,7 @@ export class UnderworldEngine {
     this.heroRig.root.position.copy(this.heroPos);
     this.camPos.set(x - 3.5, y + 3.2, z + 5.5);
     this.camLook.set(x, y + 1.2, z);
+    this.forceShadowRefresh = true;
   }
 
   public applyGraphicsOverrides(g: GraphicsOverrides) {
@@ -2539,19 +3563,12 @@ export class UnderworldEngine {
           (gltf) => {
             this.clearCustomHeroModel();
             const root = gltf.scene;
-            root.traverse((o) => {
-              if ((o as THREE.Mesh).isMesh) {
-                o.castShadow = !this.isSoftwareGl;
-                o.receiveShadow = true;
-              }
-            });
-            // Auto-normalize arbitrary uploaded GLB/GLTF height to ~1.80m (man) / ~1.68m (woman)
-            const box = new THREE.Box3().setFromObject(root);
-            const size = new THREE.Vector3();
-            box.getSize(size);
             const targetH = this.gender === 'woman' ? 1.68 : 1.8;
-            this.customHeroBaseScale = size.y > 0.01 ? targetH / size.y : 1;
-            this.customHeroBaseMinY = box.min.y;
+            const settled = prepareAndSettleGltf(root, targetH, {
+              castShadow: !this.isSoftwareGl,
+              maxAnisotropy: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
+            });
+            this.customHeroSettled = settled;
 
             const wrapper = new THREE.Group();
             wrapper.name = `custom_hero_${meta.name}`;
@@ -2589,13 +3606,16 @@ export class UnderworldEngine {
 
   public updateCustomHeroTransform(meta: CustomModelRecord) {
     this.customHeroMeta = { ...meta };
-    if (!this.customHeroWrapper) return;
+    if (!this.customHeroWrapper || !this.customHeroSettled) return;
     const model = this.customHeroWrapper.children[0];
     if (!model) return;
-    const s = this.customHeroBaseScale * Math.max(0.2, Math.min(4, meta.scale));
-    model.scale.setScalar(s);
-    model.position.y = -this.customHeroBaseMinY * s + meta.yOffset;
-    model.rotation.y = (meta.yawOffsetDeg * Math.PI) / 180;
+    applySettledGltfTransform(
+      model,
+      this.customHeroSettled,
+      meta.scale,
+      meta.yOffset,
+      meta.yawOffsetDeg
+    );
   }
 
   private updateCustomHeroAnimation(dt: number, speedH: number) {
@@ -2612,13 +3632,21 @@ export class UnderworldEngine {
       if (move && desired === move && speedH > 0.65) {
         move.timeScale = THREE.MathUtils.clamp(speedH / 6.0, 0.75, 1.55);
       }
-    } else if (this.customHeroMeta) {
+    } else if (this.customHeroMeta && this.customHeroSettled) {
       // Subtle procedural idle/run bob for static uploaded models
       const model = this.customHeroWrapper.children[0];
       if (model) {
-        const s = this.customHeroBaseScale * Math.max(0.2, Math.min(4, this.customHeroMeta.scale));
-        const bob = speedH > 0.6 ? Math.abs(Math.sin(this.clockTime * 9)) * 0.06 : Math.sin(this.clockTime * 2) * 0.012;
-        model.position.y = -this.customHeroBaseMinY * s + this.customHeroMeta.yOffset + bob;
+        const bob =
+          speedH > 0.6
+            ? Math.abs(Math.sin(this.clockTime * 9)) * 0.06
+            : Math.sin(this.clockTime * 2) * 0.012;
+        applySettledGltfTransform(
+          model,
+          this.customHeroSettled,
+          this.customHeroMeta.scale,
+          this.customHeroMeta.yOffset + bob,
+          this.customHeroMeta.yawOffsetDeg
+        );
       }
     }
   }
@@ -2634,7 +3662,12 @@ export class UnderworldEngine {
     window.removeEventListener('mousemove', this.onMouseMoveBound);
     this.renderer.domElement.removeEventListener('mousedown', this.onMouseDownBound);
     window.removeEventListener('mouseup', this.onMouseUpBound);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDownBound);
+    window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
     this.renderer.domElement.removeEventListener('contextmenu', this.onContextMenuBound);
+    document.removeEventListener('visibilitychange', this.onVisibilityChangeBound);
     this.clearCustomHeroModel();
     this.clearSceneObjects();
     this.modRuntime.dispose();
@@ -2642,6 +3675,11 @@ export class UnderworldEngine {
     this.textures.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
+    try {
+      this.renderer.forceContextLoss();
+    } catch {
+      // ignore
+    }
     if (this.renderer.domElement.parentElement === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }

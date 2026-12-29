@@ -40,6 +40,7 @@ jobs:
         run: |
           npm run build:web
           npx cap add android
+          node -e "const fs = require('fs'); const p = 'android/app/src/main/AndroidManifest.xml'; let xml = fs.readFileSync(p, 'utf8'); if (!xml.includes('android:screenOrientation')) { xml = xml.replace(/<activity(\s)/, '<activity android:screenOrientation=\"sensorLandscape\"\$1'); } else { xml = xml.replace(/android:screenOrientation=\"[^\"]*\"/, 'android:screenOrientation=\"sensorLandscape\"'); } fs.writeFileSync(p, xml);"
           npx cap sync android
 
       - name: Build installable APK

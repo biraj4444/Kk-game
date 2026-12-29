@@ -7,7 +7,7 @@ export type MinimapRect = {
   z: number;
   w: number;
   d: number;
-  kind: 'road' | 'building' | 'water' | 'trail' | 'enterable';
+  kind: 'road' | 'building' | 'water' | 'trail' | 'enterable' | 'underground';
 };
 
 interface MountedMod {
