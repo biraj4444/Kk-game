@@ -98,6 +98,13 @@ export const Minimap: React.FC<MinimapProps> = ({
         ctx.strokeStyle = '#0c1014';
         ctx.lineWidth = 1;
         ctx.stroke();
+      } else if (e.kind === 'teammate') {
+        ctx.fillStyle = '#38bdf8';
+        ctx.arc(ex, ez, 4.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#e0f2fe';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
         continue;
       } else if (e.kind === 'vehicle') {
         ctx.fillStyle = '#38bdf8';

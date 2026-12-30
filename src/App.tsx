@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { GameHud } from './components/GameHud';
+import { GameHud, HudCoopInfo } from './components/GameHud';
 import { LandscapeGuard, tryEnterLandscape } from './components/LandscapeGuard';
 import { ModalOverlays } from './components/ModalOverlays';
+import {
+  classifyActionFromClipName,
+  loadAnimationSettings,
+  loadAnimPacksMeta,
+  saveAnimationSettings,
+  saveAnimPacksMeta,
+} from './game/animationRetarget';
 import { UnderworldEngine } from './game/engine';
 import {
   BalanceSettings,
@@ -26,10 +33,14 @@ import {
   saveActiveHeroModelId,
   saveCustomModelsMeta,
   saveGraphicsOverrides,
-  saveModelBinary,
+  saveModelBundle,
   saveModFiles,
 } from './game/modStorage';
+import { buildBundleFromFiles, parseModelBundle } from './game/modelPipeline';
+import { disposeObject3D } from './game/gltfNormalize';
 import {
+  ActionState,
+  AnimationSettings,
   CharacterGender,
   CustomModelRecord,
   DressCodeId,
@@ -37,6 +48,8 @@ import {
   HudSnapshot,
   loadRecords,
   ModFileRecord,
+  ModelDiagnosticsSummary,
+  SharedAnimPackRecord,
   WEAPONS,
 } from './game/types';
 import { AdminStudioPage } from './pages/AdminStudioPage';
@@ -123,6 +136,8 @@ function GameView({
   worldMood,
   balanceSettings,
   sceneObjects,
+  animSettings,
+  startLevel,
   onMotionSettingsUpdate,
   onWorldMoodUpdate,
   onGenderChange,
@@ -135,6 +150,8 @@ function GameView({
   worldMood: WorldMoodSettings;
   balanceSettings: BalanceSettings;
   sceneObjects: SceneObjectRecord[];
+  animSettings: AnimationSettings;
+  startLevel: number;
   onMotionSettingsUpdate: (m: MotionSettings) => void;
   onWorldMoodUpdate: (w: WorldMoodSettings) => void;
   onGenderChange: (g: CharacterGender) => void;
@@ -146,6 +163,15 @@ function GameView({
   const [bootState, setBootState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [bootError, setBootError] = useState<string | null>(null);
   const [bootAttempt, setBootAttempt] = useState(0);
+  const [coopInfo, setCoopInfo] = useState<HudCoopInfo>({
+    status: 'connecting',
+    room: 'sector-04',
+    playerName: 'Agent',
+    selfId: null,
+    onlinePlayers: [],
+    chat: [],
+    latencyMs: 0,
+  });
   const [hud, setHud] = useState<HudSnapshot>({
     ...INITIAL_HUD,
     gender,
@@ -175,10 +201,12 @@ function GameView({
         engine.applyMotionSettings(motionSettings);
         engine.applyWorldMood(worldMood);
         engine.applyBalanceSettings(balanceSettings);
+        engine.setAnimationSettings(animSettings);
         engine.syncSceneObjects(sceneObjects);
+        engine.setCoopListener((info) => setCoopInfo(info));
         engine.setMinimapRectsListener((rects) => setMinimapRects(rects));
         setMinimapRects(engine.getMinimapRects());
-        engine.startGame();
+        engine.startGame(startLevel);
         setBootState('ready');
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to start the 3D WebGL engine.';
@@ -293,6 +321,9 @@ function GameView({
           onVehicleHandbrake={(a) => engineRef.current?.setVehicleHandbrake(a)}
           onVehicleHorn={() => engineRef.current?.triggerHorn()}
           onExitVehicle={() => engineRef.current?.exitVehicle()}
+          coopInfo={coopInfo}
+          onJoinCoopRoom={(room, playerName) => engineRef.current?.joinCoopRoom(room, playerName)}
+          onSendCoopChat={(text, kind) => engineRef.current?.sendCoopChat(text, kind)}
         />
       )}
 
@@ -302,6 +333,7 @@ function GameView({
           onResume={() => engineRef.current?.togglePause()}
           onRestart={() => engineRef.current?.restartGame()}
           onNextLevel={() => engineRef.current?.nextLevel()}
+          onJumpLevel={(lv) => engineRef.current?.jumpToLevel(lv)}
           onExitToHome={onExitToHome}
           onGenderChange={(g) => {
             onGenderChange(g);
@@ -333,6 +365,9 @@ export default function App() {
   const [mods, setMods] = useState<ModFileRecord[]>(() => loadModFiles());
   const [customModels, setCustomModels] = useState<CustomModelRecord[]>(() => loadCustomModelsMeta());
   const [activeHeroModelId, setActiveHeroModelId] = useState<string | null>(() => loadActiveHeroModelId());
+  const [animSettings, setAnimSettings] = useState<AnimationSettings>(() => loadAnimationSettings());
+  const [animPacks, setAnimPacks] = useState<SharedAnimPackRecord[]>(() => loadAnimPacksMeta());
+  const [selectedLevel, setSelectedLevel] = useState<number>(1);
 
   const activeCustomHero = customModels.find((m) => m.id === activeHeroModelId) ?? null;
 
@@ -389,29 +424,100 @@ export default function App() {
     saveModFiles(next);
   };
 
-  const handleUploadHeroModel = async (file: File): Promise<{ ok: boolean; error?: string }> => {
+  const handleUploadHeroModel = async (
+    files: File[],
+    options: { replaceActive?: boolean } = {}
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    advice?: string[];
+    diagnostics?: ModelDiagnosticsSummary;
+    modelName?: string;
+  }> => {
     try {
-      const buffer = await file.arrayBuffer();
-      const id = `hero_${Date.now()}`;
-      await saveModelBinary(id, buffer);
+      // 1) Build unified bundle from 1 file, multi-file selection, or .zip archive
+      const built = await buildBundleFromFiles(files);
+      if (!built.ok || !built.bundle) {
+        return { ok: false, error: built.error || 'Could not prepare model files.', advice: built.advice };
+      }
+
+      const bundle = built.bundle;
+      // 2) Pre-validate & decode BEFORE touching saved library or replacing active hero!
+      const parsed = await parseModelBundle(bundle, {
+        targetHeight: gender === 'woman' ? 1.68 : 1.8,
+        castShadow: false,
+        maxAnisotropy: 1,
+      });
+      if (parsed.root) {
+        disposeObject3D(parsed.root);
+      }
+      if (!parsed.ok || !parsed.diagnostics) {
+        return {
+          ok: false,
+          error: parsed.error || 'Could not parse 3D model.',
+          advice: parsed.advice,
+        };
+      }
+
+      // 3) Save verified bundle into IndexedDB
+      const totalSize =
+        bundle.main.byteLength +
+        Object.values(bundle.companions).reduce((acc, b) => acc + b.byteLength, 0);
+      const now = Date.now();
+      const replaceId = options.replaceActive && activeHeroModelId ? activeHeroModelId : null;
+      const id = `hero_${now}_${Math.random().toString(36).slice(2, 7)}`;
+
+      await saveModelBundle(id, bundle);
+
       const meta: CustomModelRecord = {
         id,
-        name: file.name,
-        sizeBytes: file.size,
+        name: files.length === 1 ? files[0].name : bundle.mainFileName,
+        mainFileName: bundle.mainFileName,
+        format: parsed.diagnostics.format,
+        sizeBytes: totalSize,
         scale: 1,
         yOffset: 0,
         yawOffsetDeg: 0,
-        uploadedAt: Date.now(),
+        uploadedAt: now,
+        revision: now,
         target: 'hero',
+        companionFiles: Object.keys(bundle.companions),
+        diagnostics: parsed.diagnostics,
       };
-      const nextList = [meta, ...customModels];
+
+      const nextList = replaceId
+        ? [meta, ...customModels.filter((m) => m.id !== replaceId)]
+        : [meta, ...customModels];
+
+      const savedMeta = saveCustomModelsMeta(nextList);
+      if (!savedMeta.ok) {
+        await deleteModelBinary(id);
+        return {
+          ok: false,
+          error: savedMeta.error || 'Failed to save model metadata.',
+        };
+      }
+
+      if (replaceId) {
+        await deleteModelBinary(replaceId);
+      }
+
       setCustomModels(nextList);
-      saveCustomModelsMeta(nextList);
       setActiveHeroModelId(id);
       saveActiveHeroModelId(id);
-      return { ok: true };
+
+      return {
+        ok: true,
+        diagnostics: parsed.diagnostics,
+        advice: built.advice,
+        modelName: meta.name,
+      };
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Failed to store 3D model.' };
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to import 3D model.',
+        advice: ['Check device storage space, avoid incognito mode, and try exporting as an uncompressed .glb.'],
+      };
     }
   };
 
@@ -435,6 +541,86 @@ export default function App() {
     const nextList = customModels.map((m) => (m.id === meta.id ? meta : m));
     setCustomModels(nextList);
     saveCustomModelsMeta(nextList);
+  };
+
+  const handleAnimSettingsChange = (next: AnimationSettings) => {
+    setAnimSettings(next);
+    saveAnimationSettings(next);
+  };
+
+  const handleUploadAnimPack = async (
+    files: File[]
+  ): Promise<{ ok: boolean; error?: string; pack?: SharedAnimPackRecord }> => {
+    try {
+      const built = await buildBundleFromFiles(files);
+      if (!built.ok || !built.bundle) {
+        return { ok: false, error: built.error || 'Could not prepare animation pack files.' };
+      }
+      const parsed = await parseModelBundle(built.bundle, {
+        targetHeight: 1.8,
+        castShadow: false,
+        maxAnisotropy: 1,
+      });
+      if (parsed.root) {
+        disposeObject3D(parsed.root);
+      }
+      if (!parsed.ok) {
+        return { ok: false, error: parsed.error || 'Could not parse animation pack.' };
+      }
+      const clipNames = (parsed.animations ?? []).map((c) => c.name || 'Unnamed');
+      if (clipNames.length === 0) {
+        return {
+          ok: false,
+          error: 'No animation clips were found in this file. Export with animations/actions enabled.',
+        };
+      }
+      const mappedActions: Partial<Record<ActionState, string>> = {};
+      for (const name of clipNames) {
+        const action = classifyActionFromClipName(name);
+        if (action && !mappedActions[action]) {
+          mappedActions[action] = name;
+        }
+      }
+      const totalSize =
+        built.bundle.main.byteLength +
+        Object.values(built.bundle.companions).reduce((acc, b) => acc + b.byteLength, 0);
+      const id = `anim_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      await saveModelBundle(id, built.bundle);
+
+      const pack: SharedAnimPackRecord = {
+        id,
+        name: files.length === 1 ? files[0].name : built.bundle.mainFileName,
+        sizeBytes: totalSize,
+        clipNames,
+        mappedActions,
+        uploadedAt: Date.now(),
+      };
+      const nextPacks = [pack, ...animPacks];
+      setAnimPacks(nextPacks);
+      saveAnimPacksMeta(nextPacks);
+
+      const nextSettings: AnimationSettings = { ...animSettings, activePackId: id };
+      setAnimSettings(nextSettings);
+      saveAnimationSettings(nextSettings);
+      return { ok: true, pack };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Failed to import animation pack.',
+      };
+    }
+  };
+
+  const handleDeleteAnimPack = async (id: string) => {
+    await deleteModelBinary(id);
+    const nextPacks = animPacks.filter((p) => p.id !== id);
+    setAnimPacks(nextPacks);
+    saveAnimPacksMeta(nextPacks);
+    if (animSettings.activePackId === id) {
+      const nextSettings: AnimationSettings = { ...animSettings, activePackId: null };
+      setAnimSettings(nextSettings);
+      saveAnimationSettings(nextSettings);
+    }
   };
 
   const goHome = () => {
@@ -476,6 +662,8 @@ export default function App() {
         timeOfDay={worldMood.timeOfDay}
         bestScore={bestScore}
         muted={muted}
+        selectedLevel={selectedLevel}
+        onSelectLevel={setSelectedLevel}
         onGenderChange={setGender}
         onDressChange={setDressCode}
         onCameraModeChange={(cameraMode: CameraPerspective) =>
@@ -505,12 +693,17 @@ export default function App() {
         timeOfDay={worldMood.timeOfDay}
         customModels={customModels}
         activeHeroModelId={activeHeroModelId}
+        animSettings={animSettings}
+        animPacks={animPacks}
         onGenderChange={setGender}
         onDressChange={setDressCode}
         onUploadHeroModel={handleUploadHeroModel}
         onSelectHeroModel={handleSelectHeroModel}
         onDeleteHeroModel={handleDeleteHeroModel}
         onUpdateHeroModelMeta={handleUpdateHeroModelMeta}
+        onAnimSettingsChange={handleAnimSettingsChange}
+        onUploadAnimPack={handleUploadAnimPack}
+        onDeleteAnimPack={handleDeleteAnimPack}
         onBackHome={goHome}
         onOpenAdmin={() => setPage('admin')}
         onStartGame={() => {
@@ -557,6 +750,8 @@ export default function App() {
       worldMood={worldMood}
       balanceSettings={balanceSettings}
       sceneObjects={sceneObjects}
+      animSettings={animSettings}
+      startLevel={selectedLevel}
       onMotionSettingsUpdate={handleMotionChange}
       onWorldMoodUpdate={handleWorldMoodChange}
       onGenderChange={setGender}

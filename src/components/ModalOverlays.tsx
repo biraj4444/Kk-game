@@ -6,6 +6,7 @@ interface ModalProps {
   onResume: () => void;
   onRestart: () => void;
   onNextLevel: () => void;
+  onJumpLevel?: (level: number) => void;
   onExitToHome: () => void;
   onGenderChange: (g: CharacterGender) => void;
   onDressChange: (d: DressCodeId) => void;
@@ -22,6 +23,7 @@ export const ModalOverlays: React.FC<ModalProps> = ({
   onResume,
   onRestart,
   onNextLevel,
+  onJumpLevel,
   onExitToHome,
   onGenderChange,
   onDressChange,
@@ -33,7 +35,7 @@ export const ModalOverlays: React.FC<ModalProps> = ({
           <div>
             <h2 className="font-display text-3xl font-bold tracking-wide text-white">Paused</h2>
             <p className="mt-1 text-xs text-slate-400">
-              {hud.zoneName} · {hud.enemiesAlive} hostiles remaining
+              Level {hud.level}{hud.levelName ? ` · ${hud.levelName}` : ''} — {hud.zoneName} · {hud.enemiesAlive} hostiles left
             </p>
           </div>
 
@@ -95,6 +97,32 @@ export const ModalOverlays: React.FC<ModalProps> = ({
                 Restart
               </button>
             </div>
+            {onJumpLevel && (
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onJumpLevel(1)}
+                  className={`rounded-lg border py-1.5 text-[11px] font-semibold ${
+                    hud.level === 1
+                      ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                      : 'border-white/12 bg-black/30 text-slate-300 hover:border-amber-400/50'
+                  }`}
+                >
+                  Level 1 · Timberline
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onJumpLevel(2)}
+                  className={`rounded-lg border py-1.5 text-[11px] font-semibold ${
+                    hud.level === 2
+                      ? 'border-red-400/60 bg-red-500/15 text-red-200'
+                      : 'border-white/12 bg-black/30 text-slate-300 hover:border-red-400/50'
+                  }`}
+                >
+                  Level 2 · Red Sector
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={onExitToHome}
@@ -115,7 +143,9 @@ export const ModalOverlays: React.FC<ModalProps> = ({
         <div className="w-full max-w-md space-y-5 rounded-xl border border-white/15 bg-[#0e141b] p-7 text-center shadow-2xl">
           <div>
             <div className={`text-xs font-semibold tracking-wider ${won ? 'text-emerald-400' : 'text-red-400'}`}>
-              {won ? `Level ${hud.level} Cleared` : `Operative Down · Level ${hud.level}`}
+              {won
+                ? `Level ${hud.level}${hud.levelName ? ` · ${hud.levelName}` : ''} Cleared`
+                : `Operative Down · Level ${hud.level}${hud.levelName ? ` · ${hud.levelName}` : ''}`}
             </div>
             <h2 className="mt-1 font-display text-4xl font-extrabold tracking-wide text-white">
               {won ? 'Mission Complete' : 'Operation Failed'}
@@ -177,7 +207,7 @@ export const ModalOverlays: React.FC<ModalProps> = ({
                   onClick={onNextLevel}
                   className="w-full rounded-lg bg-emerald-500 py-3 font-display text-lg font-bold tracking-wider text-[#06110a] hover:bg-emerald-400"
                 >
-                  Next Level ({hud.level + 1})
+                  {hud.level === 1 ? 'Next Level: Red Sector (L2)' : `Next Level (${hud.level + 1})`}
                 </button>
                 <button
                   type="button"

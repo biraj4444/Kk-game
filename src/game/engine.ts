@@ -4,7 +4,6 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { ProceduralAudio } from './audio';
 import { AnimalRig, animateHumanRig, createAnimalRig, createHumanRig, HumanRig } from './characters';
 import { UnderworldModRuntime } from './modRuntime';
@@ -12,10 +11,24 @@ import {
   loadActiveHeroModelId,
   loadCustomModelsMeta,
   loadGraphicsOverrides,
-  loadModelBinary,
+  loadModelBundle,
   loadModFiles,
 } from './modStorage';
-import { applySettledGltfTransform, prepareAndSettleGltf, SettledGltfInfo } from './gltfNormalize';
+import { applySettledGltfTransform, disposeObject3D, SettledGltfInfo } from './gltfNormalize';
+import { parseModelBundle } from './modelPipeline';
+import {
+  createRetargetedAnimationController,
+  loadAnimationSettings,
+  RetargetedAnimationBundle,
+  setRetargetedAction,
+} from './animationRetarget';
+import {
+  CoopChatMessage,
+  CoopClient,
+  CoopPlayerInfo,
+  loadCoopConfig,
+  saveCoopConfig,
+} from './coopClient';
 import {
   BalanceSettings,
   CameraPerspective,
@@ -30,6 +43,8 @@ import {
 import { buildSceneObjectMesh, loadSceneObjects, SceneObjectRecord } from './sceneObjects';
 import { createProceduralTextures, ProceduralTexturePack } from './textures';
 import {
+  ActionState,
+  AnimationSettings,
   CharacterGender,
   CustomModelRecord,
   DEFAULT_GRAPHICS_OVERRIDES,
@@ -47,6 +62,7 @@ import {
   WeaponId,
   WEAPONS,
 } from './types';
+import { getLevelConfig } from './levelData';
 import { VfxPool } from './vfx';
 import { buildWorld, BuiltWorld, BUNKER_BOUNDS, ColliderBox, DrivableVehicle, WORLD_PLAY_RADIUS } from './world';
 
@@ -190,10 +206,51 @@ export class UnderworldEngine {
   private graphicsOverrides: GraphicsOverrides = { ...DEFAULT_GRAPHICS_OVERRIDES };
   private onMinimapRectsChanged?: (rects: ReturnType<UnderworldEngine['getMinimapRects']>) => void;
   private customHeroWrapper: THREE.Group | null = null;
-  private customHeroMixer: THREE.AnimationMixer | null = null;
-  private customHeroActions: { idle?: THREE.AnimationAction; move?: THREE.AnimationAction; active?: THREE.AnimationAction } = {};
+  private customHeroRetarget: RetargetedAnimationBundle | null = null;
+  private customHeroEmbeddedClips: THREE.AnimationClip[] = [];
+  private animSettings: AnimationSettings = loadAnimationSettings();
+  private heroHealAnimTimer = 0;
+  private heroThrowAnimTimer = 0;
+  private heroInteractAnimTimer = 0;
+  private heroShootAnimTimer = 0;
+  private currentHeroAction: ActionState = 'idle';
   private customHeroMeta: CustomModelRecord | null = null;
   private customHeroSettled: SettledGltfInfo | null = null;
+  private customHeroLoadToken = 0;
+
+  // Online Co-op Squad State
+  private coopClient: CoopClient | null = null;
+  private coopConfig = loadCoopConfig();
+  private coopStatus: 'connecting' | 'connected' | 'offline' = 'offline';
+  private coopEnemiesDefeated = 0;
+  private coopSendTimer = 0;
+  private coopChatLog: CoopChatMessage[] = [];
+  private onCoopChange?: (info: {
+    status: 'connecting' | 'connected' | 'offline';
+    room: string;
+    playerName: string;
+    selfId: string | null;
+    onlinePlayers: CoopPlayerInfo[];
+    chat: CoopChatMessage[];
+    latencyMs: number;
+  }) => void;
+  private remotePlayers = new Map<
+    string,
+    {
+      info: CoopPlayerInfo;
+      rig: HumanRig;
+      label: THREE.Sprite;
+      ring: THREE.Mesh;
+      hpBar: THREE.Mesh;
+      pos: THREE.Vector3;
+      targetPos: THREE.Vector3;
+      yaw: number;
+      targetYaw: number;
+      animPhase: number;
+      actionTime: number;
+      lastAction: ActionState;
+    }
+  >();
 
   private heroRig!: HumanRig;
   private heroPos = new THREE.Vector3(-4, 0, 2); // Start near scenic bridge edge overlooking forest & city!
@@ -268,6 +325,19 @@ export class UnderworldEngine {
   private rainPoints: THREE.Points | null = null;
   private rainPosAttr: THREE.BufferAttribute | null = null;
   private vehicleColliderSet = new Set<ColliderBox>();
+  private baseColliderCount = 0;
+  private levelPropsGroup = new THREE.Group();
+  private levelBarrels: {
+    mesh: THREE.Group;
+    pos: THREE.Vector3;
+    collider: ColliderBox;
+    exploded: boolean;
+  }[] = [];
+  private levelBeacons: {
+    mat: THREE.MeshBasicMaterial;
+    light: THREE.PointLight | null;
+    phase: number;
+  }[] = [];
   private level = 1;
   private coins = loadRecords().coins;
   private levelRewardCoins = 0;
@@ -433,6 +503,9 @@ export class UnderworldEngine {
     this.world = buildWorld(this.textures, this.isSoftwareGl, this.isMobileTier);
     this.scene.add(this.world.group);
     for (const v of this.world.vehicles) this.vehicleColliderSet.add(v.collider);
+    this.baseColliderCount = this.world.colliders.length;
+    this.levelPropsGroup.name = 'level_dynamic_props';
+    this.scene.add(this.levelPropsGroup);
     this.buildSpatialColliderGrid();
 
     // Single pooled dynamic vehicle headlight SpotLight (active ONLY when driving, skipped on software GL!)
@@ -557,6 +630,9 @@ export class UnderworldEngine {
     this.modRuntime.syncMods(loadModFiles());
     this.syncSceneObjects(loadSceneObjects());
     void this.restoreSavedHeroModel();
+    if (this.coopConfig.enabled) {
+      this.initCoopClient();
+    }
 
     // Bind events
     this.onResizeBound = () => this.handleResize();
@@ -690,10 +766,154 @@ export class UnderworldEngine {
     this.loots = [];
     this.boxes = [];
     this.grenadesLive = [];
+    this.clearLevelProps();
+  }
+
+  private clearLevelProps() {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    this.levelPropsGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        if (obj.geometry) geometries.add(obj.geometry);
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => materials.add(m));
+        } else if (obj.material) {
+          materials.add(obj.material);
+        }
+      }
+    });
+    while (this.levelPropsGroup.children.length > 0) {
+      this.levelPropsGroup.remove(this.levelPropsGroup.children[0]);
+    }
+    geometries.forEach((g) => g.dispose());
+    materials.forEach((m) => m.dispose());
+    this.levelBarrels = [];
+    this.levelBeacons = [];
+    if (this.baseColliderCount > 0 && this.world.colliders.length > this.baseColliderCount) {
+      this.world.colliders.length = this.baseColliderCount;
+      this.buildSpatialColliderGrid();
+    }
+  }
+
+  private buildLevelSetPieces() {
+    this.clearLevelProps();
+    const cfg = getLevelConfig(this.level);
+    if (cfg.barriers.length === 0 && cfg.beacons.length === 0 && cfg.barrels.length === 0) return;
+
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x5c6268, roughness: 0.92, metalness: 0.05 });
+    const stripeMat = new THREE.MeshStandardMaterial({ color: 0xe6a117, roughness: 0.6, metalness: 0.1 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.7, metalness: 0.55 });
+    const barrelMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.45, metalness: 0.45 });
+    const bandMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5, metalness: 0.35 });
+
+    // Concrete Jersey barricades with real cover colliders
+    for (const b of cfg.barriers) {
+      const y = b.y !== undefined ? b.y : this.world.groundHeightAt(b.x, b.z);
+      const w = b.width ?? 3.6;
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.BoxGeometry(w, 0.52, 0.86), concreteMat);
+      base.position.y = 0.26;
+      base.castShadow = !this.isSoftwareGl;
+      base.receiveShadow = true;
+      g.add(base);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(w * 0.98, 0.66, 0.5), concreteMat);
+      top.position.y = 0.82;
+      top.castShadow = !this.isSoftwareGl;
+      top.receiveShadow = true;
+      g.add(top);
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 0.14, 0.53), stripeMat);
+      stripe.position.y = 0.98;
+      g.add(stripe);
+      g.position.set(b.x, y, b.z);
+      g.rotation.y = b.rotY;
+      this.levelPropsGroup.add(g);
+
+      const cos = Math.abs(Math.cos(b.rotY));
+      const sin = Math.abs(Math.sin(b.rotY));
+      const hx = (w * 0.5) * cos + 0.45 * sin;
+      const hz = (w * 0.5) * sin + 0.45 * cos;
+      const col: ColliderBox = {
+        minX: b.x - hx,
+        maxX: b.x + hx,
+        minZ: b.z - hz,
+        maxZ: b.z + hz,
+        maxY: y + 1.18,
+        minY: y,
+        isWall: true,
+        isCover: true,
+      };
+      this.world.colliders.push(col);
+    }
+
+    // Pulsing security lockdown beacon towers
+    for (let i = 0; i < cfg.beacons.length; i++) {
+      const bc = cfg.beacons[i];
+      const y = bc.y !== undefined ? bc.y : this.world.groundHeightAt(bc.x, bc.z);
+      const g = new THREE.Group();
+      const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 0.45, 8), concreteMat);
+      plinth.position.y = 0.22;
+      g.add(plinth);
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 3.8, 8), poleMat);
+      pole.position.y = 2.1;
+      g.add(pole);
+      const mat = new THREE.MeshBasicMaterial({ color: bc.color });
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), mat);
+      bulb.position.y = 4.15;
+      g.add(bulb);
+      const light = !this.isSoftwareGl && !this.isMobileTier
+        ? new THREE.PointLight(bc.color, 2.6, 18, 1.8)
+        : null;
+      if (light) {
+        light.position.y = 4.1;
+        g.add(light);
+      }
+      g.position.set(bc.x, y, bc.z);
+      this.levelPropsGroup.add(g);
+      this.levelBeacons.push({ mat, light, phase: i * 1.35 });
+    }
+
+    // Shootable explosive red fuel drums (chain blast!)
+    for (const br of cfg.barrels) {
+      const y = br.y !== undefined ? br.y : this.world.groundHeightAt(br.x, br.z);
+      const g = new THREE.Group();
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 1.05, 12), barrelMat);
+      body.position.y = 0.525;
+      body.castShadow = !this.isSoftwareGl;
+      body.receiveShadow = true;
+      g.add(body);
+      const b1 = new THREE.Mesh(new THREE.CylinderGeometry(0.395, 0.395, 0.12, 12), bandMat);
+      b1.position.y = 0.72;
+      g.add(b1);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.38, 0.08, 12), poleMat);
+      cap.position.y = 1.05;
+      g.add(cap);
+      g.position.set(br.x, y, br.z);
+      this.levelPropsGroup.add(g);
+
+      const col: ColliderBox = {
+        minX: br.x - 0.42,
+        maxX: br.x + 0.42,
+        minZ: br.z - 0.42,
+        maxZ: br.z + 0.42,
+        maxY: y + 1.08,
+        minY: y,
+        isCover: true,
+      };
+      this.world.colliders.push(col);
+      this.levelBarrels.push({
+        mesh: g,
+        pos: new THREE.Vector3(br.x, y + 0.5, br.z),
+        collider: col,
+        exploded: false,
+      });
+    }
+
+    this.buildSpatialColliderGrid();
   }
 
   private spawnWorldActors() {
     this.clearDynamicActors();
+    this.buildLevelSetPieces();
 
     // 1. Spawn Supplier (Crimson overcoat + fedora + silver briefcase)
     const supRig = createHumanRig({
@@ -711,7 +931,8 @@ export class UnderworldEngine {
       },
     });
     this.supplier = this.createEnemyEntity(99, supRig, this.world.supplierSpawn.clone(), 'supplier', 'forest', []);
-    const levelHpScale = 1 + (this.level - 1) * 0.18;
+    const cfg = getLevelConfig(this.level);
+    const levelHpScale = cfg.enemyHpScale;
     const eh = this.balanceSettings.enemyHealthMult * levelHpScale;
     this.supplier.hp = Math.round(180 * eh);
     this.supplier.maxHp = Math.round(180 * eh);
@@ -759,6 +980,39 @@ export class UnderworldEngine {
         ent.maxHp = Math.round(100 * eh);
         ent.weaponId = 'rifle';
       }
+      this.enemies.push(ent);
+    });
+
+    // 2b. Spawn Level-Specific Elite Reinforcements (e.g., Level 2 snipers & lockdown heavies)
+    cfg.extraEnemies.forEach((sp, idx) => {
+      const y = sp.y !== undefined ? sp.y : this.world.groundHeightAt(sp.x, sp.z);
+      const rig = createHumanRig({
+        gender: idx % 2 === 1 ? 'woman' : 'man',
+        dressCode: sp.role === 'heavy' ? 'tactical' : 'urban',
+        shadowTexture: this.textures.contactShadow,
+        fabricBump: this.textures.fabricBump,
+        skinBump: this.textures.skinBump,
+        overrideColors: {
+          jacket: sp.jacketColor ?? 0x3b181c,
+          shirt: 0x16161a,
+          pants: 0x17181c,
+          vest: sp.vestColor ?? 0x7f1d1d,
+          hasCap: sp.role !== 'heavy',
+          roleTag: 'enemy',
+        },
+      });
+      const ent = this.createEnemyEntity(
+        200 + idx,
+        rig,
+        new THREE.Vector3(sp.x, y, sp.z),
+        sp.role,
+        sp.zone,
+        sp.patrol.map((p) => new THREE.Vector3(p.x, sp.zone === 'underground' ? BUNKER_BOUNDS.floorY : this.world.groundHeightAt(p.x, p.z), p.z))
+      );
+      const baseHp = sp.role === 'heavy' ? 155 : sp.role === 'dealer' ? 105 : 112;
+      ent.hp = Math.round((baseHp + (sp.hpBonus ?? 0)) * eh);
+      ent.maxHp = ent.hp;
+      ent.weaponId = sp.weaponId;
       this.enemies.push(ent);
     });
 
@@ -856,27 +1110,13 @@ export class UnderworldEngine {
     this.spawnLoot(new THREE.Vector3(38, 0.14, 56), 'grenade');
     this.spawnLoot(new THREE.Vector3(74, BUNKER_BOUNDS.floorY, 128), 'medkit');
     this.spawnLoot(new THREE.Vector3(98, BUNKER_BOUNDS.floorY, 114), 'grenade');
+    cfg.extraLoot.forEach((lt) => {
+      const y = lt.y !== undefined ? lt.y : this.world.groundHeightAt(lt.x, lt.z);
+      this.spawnLoot(new THREE.Vector3(lt.x, y, lt.z), lt.kind);
+    });
 
-    // 6. Place 3 Protected Syndicate Supply Boxes (includes Sub-Level 04 Underground Bunker!)
-    const boxSets: { x: number; z: number; y?: number; label: string }[][] = [
-      [
-        { x: -68, z: -28, label: 'Hideout Box' },
-        { x: 82, z: -26, label: 'Depot Box' },
-        { x: 92, z: 122, y: BUNKER_BOUNDS.floorY, label: 'Underground Vault Box' },
-      ],
-      [
-        { x: 38, z: -24, label: 'Diner Box' },
-        { x: 82, z: 18, label: 'Tower Box' },
-        { x: 64, z: 128, y: BUNKER_BOUNDS.floorY, label: 'Bunker Core Box' },
-      ],
-      [
-        { x: 38, z: 56, label: 'Grand Hall Box' },
-        { x: 38, z: 22, label: 'Safehouse Box' },
-        { x: 102, z: 118, y: BUNKER_BOUNDS.floorY, label: 'Sub-Level Vault Box' },
-      ],
-    ];
-    const set = boxSets[(this.level - 1) % boxSets.length];
-    set.forEach((b) => {
+    // 6. Place 3 Protected Syndicate Supply Boxes from the active LevelConfig
+    cfg.boxes.forEach((b) => {
       const y = b.y !== undefined ? b.y : this.world.groundHeightAt(b.x, b.z);
       this.spawnProtectedBox(new THREE.Vector3(b.x, y, b.z), b.label);
     });
@@ -1038,10 +1278,11 @@ export class UnderworldEngine {
   }
 
   private resetHeroPosition() {
-    this.heroPos.set(-14, this.world.groundHeightAt(-14, 1.5), 1.5);
+    const sp = getLevelConfig(this.level).spawn;
+    this.heroPos.set(sp.x, this.world.groundHeightAt(sp.x, sp.z), sp.z);
     this.heroVel.set(0, 0, 0);
-    this.heroYaw = Math.PI * 0.52;
-    this.heroFacingYaw = Math.PI * 0.52;
+    this.heroYaw = sp.yaw;
+    this.heroFacingYaw = sp.yaw;
     this.heroPitch = 0.14;
     this.heroGrounded = true;
     this.heroRig.root.position.copy(this.heroPos);
@@ -1059,12 +1300,31 @@ export class UnderworldEngine {
     this.pushHud();
   }
 
-  public startGame() {
+  public startGame(startLevel = 1) {
     this.audio.unlock();
-    this.level = 1;
+    this.level = Math.max(1, Math.floor(startLevel));
+    const cfg = getLevelConfig(this.level);
+    if (cfg.recommendedTime) {
+      this.applyTimeOfDay(cfg.recommendedTime);
+    }
     this.resetRun();
     this.mode = 'playing';
-    this.showBanner(`Level ${this.level}: Secure 3 protected boxes & clear hostiles`, 4.2);
+    this.coopClient?.sendMissionReset(this.level);
+    this.showBanner(cfg.briefing, 4.4);
+    this.pushHud();
+  }
+
+  public jumpToLevel(level: number) {
+    this.audio.unlock();
+    this.level = Math.max(1, Math.floor(level));
+    const cfg = getLevelConfig(this.level);
+    if (cfg.recommendedTime) {
+      this.applyTimeOfDay(cfg.recommendedTime);
+    }
+    this.resetRun();
+    this.mode = 'playing';
+    this.coopClient?.sendMissionReset(this.level);
+    this.showBanner(cfg.briefing, 4.4);
     this.pushHud();
   }
 
@@ -1072,6 +1332,7 @@ export class UnderworldEngine {
     this.audio.unlock();
     this.resetRun();
     this.mode = 'playing';
+    this.coopClient?.sendMissionReset(this.level);
     this.showBanner(`Level ${this.level} restarted — Collect 3 boxes & eliminate squad`, 3.5);
     this.pushHud();
   }
@@ -1079,9 +1340,14 @@ export class UnderworldEngine {
   public nextLevel() {
     this.audio.unlock();
     this.level += 1;
+    const cfg = getLevelConfig(this.level);
+    if (cfg.recommendedTime) {
+      this.applyTimeOfDay(cfg.recommendedTime);
+    }
     this.resetRun();
     this.mode = 'playing';
-    this.showBanner(`Level ${this.level}: Hostiles reinforced — Secure all 3 boxes!`, 4.2);
+    this.coopClient?.sendMissionReset(this.level);
+    this.showBanner(cfg.briefing, 4.4);
     this.pushHud();
   }
 
@@ -1097,6 +1363,7 @@ export class UnderworldEngine {
       return;
     }
     this.medkits -= 1;
+    this.heroHealAnimTimer = 1.4;
     this.health = Math.min(this.maxHealth, this.health + 55);
     this.armor = Math.min(100, this.armor + 25);
     this.damageFlash = 0;
@@ -1114,6 +1381,7 @@ export class UnderworldEngine {
       return;
     }
     this.grenadesCount -= 1;
+    this.heroThrowAnimTimer = 0.72;
     this.audio.playGrenadeThrow();
 
     const g = new THREE.Group();
@@ -1387,15 +1655,21 @@ export class UnderworldEngine {
       shotgun: WEAPONS.shotgun.magSize,
       sniper: WEAPONS.sniper.magSize,
     };
-    this.ammoReserve = { pistol: 75, rifle: 90, shotgun: 24, sniper: 15 };
+    const cfg = getLevelConfig(this.level);
+    this.ammoReserve = {
+      pistol: Math.round(75 * cfg.startReserveMult),
+      rifle: Math.round(90 * cfg.startReserveMult),
+      shotgun: Math.round(24 * cfg.startReserveMult),
+      sniper: Math.round(15 * cfg.startReserveMult),
+    };
     this.reloading = false;
     this.reloadTimer = 0;
     this.fireCooldown = 0;
     this.isAds = false;
     this.isCrouching = false;
     this.sprintToggle = false;
-    this.medkits = 2;
-    this.grenadesCount = 3;
+    this.medkits = cfg.startMedkits;
+    this.grenadesCount = cfg.startGrenades;
     this.levelRewardCoins = 0;
     this.phase = 'investigate';
     this.supplierSpotted = false;
@@ -1770,7 +2044,13 @@ export class UnderworldEngine {
     this.modRuntime.update(dt, this.clockTime, this.heroPos);
     this.vfx.update(dt, this.clockTime, this.world.campfirePos);
     this.updateAnimals(dt);
+    this.heroHealAnimTimer = Math.max(0, this.heroHealAnimTimer - dt);
+    this.heroThrowAnimTimer = Math.max(0, this.heroThrowAnimTimer - dt);
+    this.heroInteractAnimTimer = Math.max(0, this.heroInteractAnimTimer - dt);
+    this.heroShootAnimTimer = Math.max(0, this.heroShootAnimTimer - dt);
+    this.currentHeroAction = this.computeHeroActionState();
     this.updateCustomHeroAnimation(dt, this.mode === 'playing' ? Math.hypot(this.heroVel.x, this.heroVel.z) : 0);
+    this.updateCoop(dt);
 
     // Subtle atmospheric wolf howl timer in forest
     if (this.mode === 'playing') {
@@ -1853,6 +2133,7 @@ export class UnderworldEngine {
     this.updateLoots(dt);
     this.updateProtectedBoxes(dt);
     this.updateGrenades(dt);
+    this.updateLevelBeacons(dt);
     this.updateRain(dt);
     this.updateCamera(dt);
 
@@ -1993,6 +2274,8 @@ export class UnderworldEngine {
       deadProgress: 0,
       hasWeapon: true,
       dt,
+      actionState: this.currentHeroAction,
+      actionTime: this.clockTime,
     });
 
     // Surface-aware footsteps
@@ -2323,8 +2606,10 @@ export class UnderworldEngine {
     const spread = this.isAds ? w.spreadAds : w.spreadHip;
 
     // Eject brass shell
+    this.heroShootAnimTimer = 0.24;
     this.vfx.spawnShell(_v2, _right);
     this.vfx.spawnMuzzle(_v2, _v3, this.activeWeapon === 'shotgun' ? 1.5 : 1.0);
+    this.coopClient?.sendShot(_v3.x, _v3.y, _v3.z, this.activeWeapon);
 
     for (let p = 0; p < w.pellets; p++) {
       _v4.copy(_v3);
@@ -2412,9 +2697,27 @@ export class UnderworldEngine {
       }
     }
 
+    let hitBarrel: (typeof this.levelBarrels)[number] | null = null;
+    for (const br of this.levelBarrels) {
+      if (br.exploded) continue;
+      _box.min.set(br.pos.x - 0.44, br.pos.y - 0.5, br.pos.z - 0.44);
+      _box.max.set(br.pos.x + 0.44, br.pos.y + 0.62, br.pos.z + 0.44);
+      if (_ray.intersectBox(_box, _hitPt)) {
+        const d = rayOrigin.distanceTo(_hitPt);
+        if (d < bestDist) {
+          bestDist = d;
+          bestEnemy = null;
+          hitBarrel = br;
+          hitPoint.copy(_hitPt);
+        }
+      }
+    }
+
     this.vfx.spawnTracer(muzzleOrigin, hitPoint, 0xffdf85);
 
-    if (bestEnemy) {
+    if (hitBarrel) {
+      this.detonateBarrel(hitBarrel);
+    } else if (bestEnemy) {
       const dmg = baseDmg * (isHeadshot ? hsMult : 1);
       this.damageEnemy(bestEnemy, dmg, isHeadshot);
       this.vfx.spawnBurst(hitPoint, isHeadshot ? 10 : 6, 0xb82722, 4.2, 0.75, 11, 0.35);
@@ -2437,6 +2740,7 @@ export class UnderworldEngine {
       e.hpBarBg.visible = false;
       this.kills += 1;
       if (isHeadshot) this.headshots += 1;
+      this.coopClient?.sendEnemyKilled();
       const pts = (e.role === 'supplier' ? 500 : e.role === 'heavy' ? 250 : 150) + (isHeadshot ? 75 : 0);
       this.score += pts;
       this.audio.playHitConfirm(true);
@@ -2562,25 +2866,37 @@ export class UnderworldEngine {
     }
   }
 
-  private collectProtectedBox(bx: ProtectedBoxEntity) {
+  private collectProtectedBox(bx: ProtectedBoxEntity, fromRemote = false, remoteName?: string) {
     if (bx.collected) return;
+    const boxIdx = this.boxes.indexOf(bx);
     bx.collected = true;
     bx.mesh.visible = false;
+    this.heroInteractAnimTimer = fromRemote ? this.heroInteractAnimTimer : 0.85;
     this.intelCollected += 1;
-    this.score += 250;
-    this.coins += 40;
-    this.medkits += 1;
-    this.grenadesCount += 1;
-    WEAPON_ORDER.forEach((wid) => {
-      this.ammoReserve[wid] = Math.min(
-        WEAPONS[wid].maxReserve,
-        this.ammoReserve[wid] + WEAPONS[wid].magSize
-      );
-    });
+    this.score += fromRemote ? 150 : 250;
+    this.coins += fromRemote ? 25 : 40;
+    if (!fromRemote) {
+      this.medkits += 1;
+      this.grenadesCount += 1;
+      WEAPON_ORDER.forEach((wid) => {
+        this.ammoReserve[wid] = Math.min(
+          WEAPONS[wid].maxReserve,
+          this.ammoReserve[wid] + WEAPONS[wid].magSize
+        );
+      });
+      if (boxIdx >= 0) {
+        this.coopClient?.sendBoxCollected(boxIdx);
+      }
+    }
     this.audio.playPickup();
     this.vfx.spawnBurst(_v1.set(bx.pos.x, bx.pos.y + 0.5, bx.pos.z), 16, 0xffd066, 4.2, 0.7, 7, 0.55);
     const got = this.boxes.filter((b) => b.collected).length;
-    this.showBanner(`Box ${got}/${this.boxes.length} secured! (+40 Coins, +1 Medkit, +1 Grenade)`, 2.8);
+    this.showBanner(
+      fromRemote
+        ? `${remoteName || 'Teammate'} secured Box ${got}/${this.boxes.length}! (+25 Coins shared)`
+        : `Box ${got}/${this.boxes.length} secured! (+40 Coins, +1 Medkit, +1 Grenade)`,
+      2.8
+    );
     this.checkVictory();
     this.pushHud();
   }
@@ -3022,26 +3338,58 @@ export class UnderworldEngine {
     }
   }
 
-  private detonateGrenade(gr: GrenadeEntity) {
-    this.audio.playExplosion();
-    this.vfx.spawnBurst(gr.pos, 26, 0xff7b29, 8.8, 0.78, 12, 0.62);
-    this.vfx.spawnBurst(gr.pos, 16, 0xffe285, 6.2, 0.55, 8, 0.45);
-    this.camShake = Math.max(this.camShake, 0.55);
-    this.broadcastNoise(gr.pos, 95);
+  private updateLevelBeacons(dt: number) {
+    if (this.levelBeacons.length === 0) return;
+    for (const bc of this.levelBeacons) {
+      bc.phase += dt * 3.8;
+      const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(bc.phase));
+      if (bc.light) bc.light.intensity = 1.4 + pulse * 2.4;
+      bc.mat.color.setScalar(0.5 + pulse * 0.5);
+    }
+  }
 
-    const blastR = 10.5;
+  private detonateBarrel(br: (typeof this.levelBarrels)[number]) {
+    if (br.exploded) return;
+    br.exploded = true;
+    br.mesh.visible = false;
+    br.collider.maxY = -100;
+    this.triggerBlastAt(br.pos, 11.5, 185);
+    // Chain react nearby fuel barrels!
+    for (const other of this.levelBarrels) {
+      if (other.exploded) continue;
+      if (other.pos.distanceTo(br.pos) < 8.5) {
+        this.detonateBarrel(other);
+      }
+    }
+  }
+
+  private triggerBlastAt(pos: THREE.Vector3, blastR: number, maxDmg: number) {
+    this.audio.playExplosion();
+    this.vfx.spawnBurst(pos, 26, 0xff7b29, 8.8, 0.78, 12, 0.62);
+    this.vfx.spawnBurst(pos, 16, 0xffe285, 6.2, 0.55, 8, 0.45);
+    this.camShake = Math.max(this.camShake, 0.58);
+    this.broadcastNoise(pos, 95);
+
     for (const e of this.enemies) {
       if (e.state === 'dead') continue;
-      const d = e.pos.distanceTo(gr.pos);
+      const d = e.pos.distanceTo(pos);
       if (d <= blastR) {
-        const dmg = 165 * (1 - d / (blastR * 1.15));
+        const dmg = maxDmg * (1 - d / (blastR * 1.15));
         this.damageEnemy(e, Math.max(30, dmg), d < 3.2);
       }
     }
-    // Mild self-damage only if standing right on top of the grenade
-    const heroD = this.heroPos.distanceTo(gr.pos);
+    const heroD = this.heroPos.distanceTo(pos);
     if (heroD < 4.5) {
       this.damageHero(22 * (1 - heroD / 5.0));
+    }
+  }
+
+  private detonateGrenade(gr: GrenadeEntity) {
+    this.triggerBlastAt(gr.pos, 10.5, 165);
+    for (const br of this.levelBarrels) {
+      if (!br.exploded && br.pos.distanceTo(gr.pos) < 8.5) {
+        this.detonateBarrel(br);
+      }
     }
   }
 
@@ -3282,6 +3630,9 @@ export class UnderworldEngine {
       const l = this.loots[i];
       if (!l.collected) minimapEntities.push({ x: l.pos.x, z: l.pos.z, kind: 'loot' });
     }
+    this.remotePlayers.forEach((rp) => {
+      minimapEntities.push({ x: rp.pos.x, z: rp.pos.z, kind: 'teammate' });
+    });
 
     const w = WEAPONS[this.activeWeapon];
     const reloadProgress = this.reloading ? 1 - Math.max(0, this.reloadTimer / w.reloadTime) : 0;
@@ -3335,6 +3686,7 @@ export class UnderworldEngine {
       cameraMode: this.motionSettings.cameraMode,
       timeOfDay: this.worldMood.timeOfDay,
       level: this.level,
+      levelName: getLevelConfig(this.level).name,
       coins: this.coins,
       levelRewardCoins: this.levelRewardCoins,
       medkits: this.medkits,
@@ -3345,6 +3697,11 @@ export class UnderworldEngine {
       vehicleSpeedKmh: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0,
       vehicleName: this.activeVehicle ? this.activeVehicle.name : null,
       isUnderground: zone.underground,
+      activeAction: this.currentHeroAction,
+      coopStatus: this.coopStatus,
+      coopRoom: this.coopConfig.room,
+      coopOnlineCount: (this.coopClient?.players.size ?? 0) + (this.coopStatus === 'connected' ? 1 : 0),
+      coopEnemiesDefeated: this.coopEnemiesDefeated,
     });
   }
 
@@ -3528,80 +3885,109 @@ export class UnderworldEngine {
   }
 
   public clearCustomHeroModel() {
-    if (this.customHeroMixer) {
-      this.customHeroMixer.stopAllAction();
-      this.customHeroMixer = null;
+    this.customHeroLoadToken++;
+    if (this.customHeroRetarget?.mixer) {
+      this.customHeroRetarget.mixer.stopAllAction();
     }
-    this.customHeroActions = {};
+    this.customHeroRetarget = null;
+    this.customHeroEmbeddedClips = [];
     if (this.customHeroWrapper) {
-      this.customHeroWrapper.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.geometry) m.geometry.dispose();
-        if (m.material) {
-          const mats = Array.isArray(m.material) ? m.material : [m.material];
-          mats.forEach((mt) => mt.dispose());
-        }
-      });
+      disposeObject3D(this.customHeroWrapper);
       this.customHeroWrapper.parent?.remove(this.customHeroWrapper);
       this.customHeroWrapper = null;
     }
+    this.customHeroSettled = null;
     this.customHeroMeta = null;
     this.attachCustomHeroVisibility(false);
   }
 
+  private async loadActiveSharedAnimPackClips(): Promise<THREE.AnimationClip[]> {
+    const packId = this.animSettings.activePackId;
+    if (!packId) return [];
+    const bundle = await loadModelBundle(packId, 'anim_pack.glb');
+    if (!bundle) return [];
+    const parsed = await parseModelBundle(bundle, {
+      targetHeight: 1.8,
+      castShadow: false,
+      maxAnisotropy: 1,
+    });
+    if (parsed.root) disposeObject3D(parsed.root);
+    return parsed.ok && parsed.animations ? parsed.animations : [];
+  }
+
+  public setAnimationSettings(next: AnimationSettings) {
+    this.animSettings = { ...next };
+    if (this.customHeroWrapper && this.customHeroWrapper.children[0]) {
+      void this.rebuildCustomHeroAnimationController(this.customHeroWrapper.children[0]);
+    }
+  }
+
+  private async rebuildCustomHeroAnimationController(root: THREE.Object3D) {
+    if (this.customHeroRetarget?.mixer) {
+      this.customHeroRetarget.mixer.stopAllAction();
+    }
+    const packClips = await this.loadActiveSharedAnimPackClips();
+    this.customHeroRetarget = createRetargetedAnimationController(
+      root,
+      this.customHeroEmbeddedClips,
+      packClips,
+      this.animSettings
+    );
+  }
+
   public async applyCustomHeroModel(meta: CustomModelRecord): Promise<{ ok: boolean; error?: string }> {
-    const buffer = await loadModelBinary(meta.id);
-    if (!buffer) {
+    const myToken = ++this.customHeroLoadToken;
+    const bundle = await loadModelBundle(meta.id, meta.mainFileName || meta.name);
+    if (myToken !== this.customHeroLoadToken) {
+      return { ok: false, error: 'Model load superseded.' };
+    }
+    if (!bundle) {
+      this.clearCustomHeroModel();
       return { ok: false, error: 'Model file not found in local asset storage.' };
     }
-    const loader = new GLTFLoader();
-    return new Promise((resolve) => {
-      try {
-        loader.parse(
-          buffer,
-          '',
-          (gltf) => {
-            this.clearCustomHeroModel();
-            const root = gltf.scene;
-            const targetH = this.gender === 'woman' ? 1.68 : 1.8;
-            const settled = prepareAndSettleGltf(root, targetH, {
-              castShadow: !this.isSoftwareGl,
-              maxAnisotropy: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
-            });
-            this.customHeroSettled = settled;
 
-            const wrapper = new THREE.Group();
-            wrapper.name = `custom_hero_${meta.name}`;
-            wrapper.add(root);
-            this.customHeroWrapper = wrapper;
-            this.customHeroMeta = { ...meta };
-            this.updateCustomHeroTransform(meta);
-
-            this.attachCustomHeroVisibility(true);
-            this.heroRig.root.add(wrapper);
-
-            if (gltf.animations && gltf.animations.length > 0) {
-              const mixer = new THREE.AnimationMixer(root);
-              const idleClip =
-                gltf.animations.find((c) => /idle|breath|stand/i.test(c.name)) ?? gltf.animations[0];
-              const moveClip =
-                gltf.animations.find((c) => /run|walk|sprint|jog/i.test(c.name)) ?? idleClip;
-              const idleAct = mixer.clipAction(idleClip);
-              const moveAct = moveClip !== idleClip ? mixer.clipAction(moveClip) : idleAct;
-              idleAct.play();
-              this.customHeroMixer = mixer;
-              this.customHeroActions = { idle: idleAct, move: moveAct, active: idleAct };
-            }
-            resolve({ ok: true });
-          },
-          (err) => {
-            resolve({ ok: false, error: err instanceof Error ? err.message : 'Failed to parse 3D model.' });
-          }
-        );
-      } catch (err) {
-        resolve({ ok: false, error: err instanceof Error ? err.message : 'Invalid GLB/GLTF file.' });
-      }
+    const targetH = this.gender === 'woman' ? 1.68 : 1.8;
+    const parsed = await parseModelBundle(bundle, {
+      targetHeight: targetH,
+      renderer: this.renderer,
+      castShadow: !this.isSoftwareGl,
+      maxAnisotropy: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
     });
+
+    if (myToken !== this.customHeroLoadToken) {
+      if (parsed.root) disposeObject3D(parsed.root);
+      return { ok: false, error: 'Model load superseded.' };
+    }
+
+    if (!parsed.ok || !parsed.root || !parsed.settled) {
+      this.clearCustomHeroModel();
+      return { ok: false, error: parsed.error || 'Failed to parse 3D model.' };
+    }
+
+    if (this.customHeroRetarget?.mixer) {
+      this.customHeroRetarget.mixer.stopAllAction();
+    }
+    this.customHeroRetarget = null;
+    if (this.customHeroWrapper) {
+      disposeObject3D(this.customHeroWrapper);
+      this.customHeroWrapper.parent?.remove(this.customHeroWrapper);
+      this.customHeroWrapper = null;
+    }
+
+    this.customHeroSettled = parsed.settled;
+    this.customHeroEmbeddedClips = parsed.animations ?? [];
+    const wrapper = new THREE.Group();
+    wrapper.name = `custom_hero_${meta.name}`;
+    wrapper.add(parsed.root);
+    this.customHeroWrapper = wrapper;
+    this.customHeroMeta = { ...meta };
+    this.updateCustomHeroTransform(meta);
+
+    this.attachCustomHeroVisibility(true);
+    this.heroRig.root.add(wrapper);
+
+    await this.rebuildCustomHeroAnimationController(parsed.root);
+    return { ok: true };
   }
 
   public updateCustomHeroTransform(meta: CustomModelRecord) {
@@ -3618,22 +4004,39 @@ export class UnderworldEngine {
     );
   }
 
+  private computeHeroActionState(): ActionState {
+    if (this.mode === 'gameover' || this.health <= 0) return 'death';
+    if (this.activeVehicle) return 'drive';
+    if (this.heroHealAnimTimer > 0) return 'heal';
+    if (this.heroThrowAnimTimer > 0) return 'throw_grenade';
+    if (this.heroInteractAnimTimer > 0) return 'interact';
+    if (this.heroMeleeTimer > 0) return 'melee';
+    if (this.reloading) return 'reload';
+    if (this.heroShootAnimTimer > 0) return 'shoot';
+    if (!this.heroGrounded) return 'jump';
+    const speedH = Math.hypot(this.heroVel.x, this.heroVel.z);
+    if (this.isAds) return 'aim';
+    if (this.isCrouching) return speedH > 0.45 ? 'crouch_walk' : 'crouch_idle';
+    if (speedH > 8.2) return 'sprint';
+    if (speedH > 4.2) return 'run';
+    if (speedH > 0.45) return 'walk';
+    return 'idle';
+  }
+
   private updateCustomHeroAnimation(dt: number, speedH: number) {
     if (!this.customHeroWrapper) return;
-    if (this.customHeroMixer) {
-      this.customHeroMixer.update(dt);
-      const { idle, move, active } = this.customHeroActions;
-      const desired = speedH > 0.65 && move ? move : idle;
-      if (desired && desired !== active) {
-        active?.fadeOut(0.18);
-        desired.reset().fadeIn(0.18).play();
-        this.customHeroActions.active = desired;
-      }
-      if (move && desired === move && speedH > 0.65) {
-        move.timeScale = THREE.MathUtils.clamp(speedH / 6.0, 0.75, 1.55);
-      }
+    if (this.customHeroRetarget?.mixer) {
+      this.customHeroRetarget.mixer.update(dt * this.animSettings.playbackSpeed);
+      const action = this.currentHeroAction;
+      const moveScale =
+        action === 'walk' || action === 'run' || action === 'sprint' || action === 'crouch_walk'
+          ? THREE.MathUtils.clamp(speedH / 6.0, 0.72, 1.55)
+          : 1.0;
+      setRetargetedAction(this.customHeroRetarget, action, {
+        blendSec: this.animSettings.blendDuration,
+        timeScale: moveScale,
+      });
     } else if (this.customHeroMeta && this.customHeroSettled) {
-      // Subtle procedural idle/run bob for static uploaded models
       const model = this.customHeroWrapper.children[0];
       if (model) {
         const bob =
@@ -3651,10 +4054,339 @@ export class UnderworldEngine {
     }
   }
 
+  // ---------- Live Online Co-op Squad Synchronization ----------
+  public setCoopListener(
+    cb: (info: {
+      status: 'connecting' | 'connected' | 'offline';
+      room: string;
+      playerName: string;
+      selfId: string | null;
+      onlinePlayers: CoopPlayerInfo[];
+      chat: CoopChatMessage[];
+      latencyMs: number;
+    }) => void
+  ) {
+    this.onCoopChange = cb;
+    this.emitCoopSnapshot();
+  }
+
+  private emitCoopSnapshot() {
+    if (!this.onCoopChange) return;
+    const list: CoopPlayerInfo[] = [];
+    this.coopClient?.players.forEach((p) => list.push(p));
+    this.onCoopChange({
+      status: this.coopStatus,
+      room: this.coopConfig.room,
+      playerName: this.coopConfig.playerName,
+      selfId: this.coopClient?.getSelfId() ?? null,
+      onlinePlayers: list,
+      chat: [...this.coopChatLog],
+      latencyMs: this.coopClient?.latencyMs ?? 0,
+    });
+  }
+
+  public joinCoopRoom(room: string, playerName: string) {
+    const cleanRoom = room.toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24) || 'sector-04';
+    const cleanName = playerName.trim().slice(0, 20) || this.coopConfig.playerName;
+    this.coopConfig = { enabled: true, room: cleanRoom, playerName: cleanName };
+    saveCoopConfig(this.coopConfig);
+    this.clearRemotePlayers();
+    if (!this.coopClient) {
+      this.initCoopClient();
+    } else {
+      this.coopClient.switchRoom(cleanRoom, cleanName);
+    }
+    this.showBanner(`Joining squad room: ${cleanRoom}`, 2.6);
+    this.emitCoopSnapshot();
+  }
+
+  public sendCoopChat(text: string, kind: 'chat' | 'ping' = 'chat') {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.coopClient?.sendChat(trimmed, kind);
+  }
+
+  private initCoopClient() {
+    if (this.coopClient) {
+      this.coopClient.disconnect();
+      this.coopClient = null;
+    }
+    const client = new CoopClient(
+      {
+        room: this.coopConfig.room,
+        name: this.coopConfig.playerName,
+        gender: this.gender,
+        dressCode: this.dressCode,
+        level: this.level,
+        x: this.heroPos.x,
+        y: this.heroPos.y,
+        z: this.heroPos.z,
+      },
+      {
+        onStatus: (status) => {
+          this.coopStatus = status;
+          this.emitCoopSnapshot();
+          this.pushHud();
+        },
+        onWelcome: (selfId, players, tasks, chat) => {
+          this.coopChatLog = [...chat];
+          this.coopEnemiesDefeated = tasks.enemiesDefeated;
+          this.clearRemotePlayers();
+          for (const p of players) {
+            if (p.id !== selfId) this.upsertRemotePlayer(p);
+          }
+          // Sync already-secured group boxes from the room
+          for (const idx of tasks.collectedBoxes) {
+            const bx = this.boxes[idx];
+            if (bx && !bx.collected) {
+              bx.collected = true;
+              bx.mesh.visible = false;
+            }
+          }
+          this.emitCoopSnapshot();
+          this.pushHud();
+        },
+        onPlayerJoined: (player) => {
+          if (player.id === this.coopClient?.getSelfId()) return;
+          this.upsertRemotePlayer(player);
+          this.showBanner(`${player.name} joined your squad!`, 3.0);
+          this.emitCoopSnapshot();
+        },
+        onPlayerLeft: (id) => {
+          this.removeRemotePlayer(id);
+          this.emitCoopSnapshot();
+        },
+        onPlayerState: (player) => {
+          this.upsertRemotePlayer(player);
+        },
+        onTaskUpdate: (tasks, info) => {
+          this.coopEnemiesDefeated = tasks.enemiesDefeated;
+          if (typeof info.boxIndex === 'number' && info.byPlayerId !== this.coopClient?.getSelfId()) {
+            const bx = this.boxes[info.boxIndex];
+            if (bx && !bx.collected) {
+              this.collectProtectedBox(bx, true, info.byName);
+            }
+          }
+          this.emitCoopSnapshot();
+          this.pushHud();
+        },
+        onShot: (shot) => {
+          const origin = new THREE.Vector3(shot.x, shot.y, shot.z);
+          const dir = new THREE.Vector3(shot.dx, shot.dy, shot.dz).normalize();
+          const end = origin.clone().addScaledVector(dir, 36);
+          this.vfx.spawnMuzzle(origin, dir, 0.9);
+          this.vfx.spawnTracer(origin, end);
+          this.audio.playGunshot(shot.weapon || 'rifle', 0.45);
+        },
+        onChat: (entry) => {
+          this.coopChatLog.push(entry);
+          if (this.coopChatLog.length > 30) this.coopChatLog.shift();
+          if (entry.kind === 'ping') {
+            this.showBanner(`📍 ${entry.name}: ${entry.text}`, 3.0);
+          }
+          this.emitCoopSnapshot();
+        },
+        onMissionReset: (tasks) => {
+          this.coopEnemiesDefeated = tasks.enemiesDefeated;
+          if (tasks.level !== this.level) {
+            this.level = tasks.level;
+          }
+          const syncCfg = getLevelConfig(this.level);
+          if (syncCfg.recommendedTime) {
+            this.applyTimeOfDay(syncCfg.recommendedTime);
+          }
+          this.resetRun();
+          this.mode = 'playing';
+          this.showBanner(`Squad synced — ${syncCfg.briefing}`, 3.6);
+          this.emitCoopSnapshot();
+          this.pushHud();
+        },
+        onError: (err) => {
+          this.showBanner(err, 3.2);
+        },
+      }
+    );
+    this.coopClient = client;
+    client.connect();
+  }
+
+  private createNameplateSprite(text: string, colorHex: string): THREE.Sprite {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 64;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = 'rgba(7, 11, 16, 0.82)';
+      ctx.beginPath();
+      ctx.roundRect(14, 12, 228, 40, 12);
+      ctx.fill();
+      ctx.strokeStyle = colorHex;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.font = 'bold 24px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText(text.slice(0, 16), 128, 33);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sp = new THREE.Sprite(mat);
+    sp.scale.set(1.65, 0.42, 1);
+    sp.position.set(0, 2.28, 0);
+    return sp;
+  }
+
+  private upsertRemotePlayer(info: CoopPlayerInfo) {
+    const existing = this.remotePlayers.get(info.id);
+    if (existing) {
+      existing.info = info;
+      existing.targetPos.set(info.x, info.y, info.z);
+      existing.targetYaw = info.yaw;
+      if (info.action !== existing.lastAction) {
+        existing.lastAction = info.action;
+        existing.actionTime = 0;
+      }
+      // Show active weapon mesh
+      Object.entries(existing.rig.weaponMeshes).forEach(([wid, mesh]) => {
+        if (mesh) mesh.visible = wid === info.weapon;
+      });
+      const hpRatio = THREE.MathUtils.clamp(info.hp / 100, 0.02, 1);
+      existing.hpBar.scale.x = hpRatio;
+      return;
+    }
+
+    const rig = createHumanRig({
+      gender: info.gender,
+      dressCode: info.dressCode,
+      shadowTexture: this.textures.contactShadow,
+      fabricBump: this.textures.fabricBump,
+      skinBump: this.textures.skinBump,
+      includeAllWeapons: true,
+    });
+    Object.entries(rig.weaponMeshes).forEach(([wid, mesh]) => {
+      if (mesh) mesh.visible = wid === info.weapon;
+    });
+    const label = this.createNameplateSprite(info.name, info.color);
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.46, 0.56, 24),
+      new THREE.MeshBasicMaterial({ color: info.color, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.05;
+
+    const hpBar = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.86, 0.075),
+      new THREE.MeshBasicMaterial({ color: 0x34d399, side: THREE.DoubleSide })
+    );
+    hpBar.position.set(0, 2.02, 0);
+
+    rig.root.add(label, ring, hpBar);
+    rig.root.position.set(info.x, info.y, info.z);
+    rig.root.rotation.y = info.yaw;
+    this.scene.add(rig.root);
+
+    this.remotePlayers.set(info.id, {
+      info,
+      rig,
+      label,
+      ring,
+      hpBar,
+      pos: new THREE.Vector3(info.x, info.y, info.z),
+      targetPos: new THREE.Vector3(info.x, info.y, info.z),
+      yaw: info.yaw,
+      targetYaw: info.yaw,
+      animPhase: 0,
+      actionTime: 0,
+      lastAction: info.action,
+    });
+  }
+
+  private removeRemotePlayer(id: string) {
+    const rp = this.remotePlayers.get(id);
+    if (!rp) return;
+    this.scene.remove(rp.rig.root);
+    disposeObject3D(rp.rig.root);
+    if (rp.label.material.map) rp.label.material.map.dispose();
+    rp.label.material.dispose();
+    this.remotePlayers.delete(id);
+  }
+
+  private clearRemotePlayers() {
+    for (const id of Array.from(this.remotePlayers.keys())) {
+      this.removeRemotePlayer(id);
+    }
+  }
+
+  private updateCoop(dt: number) {
+    // Interpolate and animate remote squadmates
+    this.remotePlayers.forEach((rp) => {
+      const dist = rp.pos.distanceTo(rp.targetPos);
+      if (dist > 18) {
+        rp.pos.copy(rp.targetPos);
+      } else {
+        rp.pos.lerp(rp.targetPos, 1 - Math.exp(-12 * dt));
+      }
+      let diff = rp.targetYaw - rp.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      rp.yaw += diff * Math.min(1, 14 * dt);
+
+      rp.rig.root.position.copy(rp.pos);
+      rp.rig.root.rotation.y = rp.yaw;
+      rp.hpBar.lookAt(this.camera.position);
+
+      const moveSpeed = Math.min(1.4, dist * 4);
+      rp.animPhase += dt * (moveSpeed > 0.1 ? 3 + moveSpeed * 7.5 : 1.5);
+      rp.actionTime += dt;
+
+      animateHumanRig(rp.rig, {
+        phase: rp.animPhase,
+        speedNorm: moveSpeed,
+        isGrounded: rp.info.action !== 'jump',
+        isCrouching: rp.info.action === 'crouch_idle' || rp.info.action === 'crouch_walk',
+        isAiming: rp.info.action === 'aim' || rp.info.action === 'shoot',
+        recoil: rp.info.action === 'shoot' ? 0.65 : 0,
+        meleeSwing: rp.info.action === 'melee' ? Math.sin(rp.actionTime * 10) : 0,
+        deadProgress: rp.info.alive ? 0 : 1,
+        hasWeapon: true,
+        dt,
+        actionState: rp.info.action,
+        actionTime: rp.actionTime,
+      });
+    });
+
+    // Send local state at ~15 Hz when connected
+    if (this.coopClient && this.coopStatus === 'connected') {
+      this.coopSendTimer -= dt;
+      if (this.coopSendTimer <= 0) {
+        this.coopSendTimer = 0.066;
+        this.coopClient.sendState({
+          x: this.heroPos.x,
+          y: this.heroPos.y,
+          z: this.heroPos.z,
+          yaw: this.heroFacingYaw,
+          pitch: this.heroPitch,
+          action: this.currentHeroAction,
+          weapon: this.activeWeapon,
+          gender: this.gender,
+          dressCode: this.dressCode,
+          inVehicle: Boolean(this.activeVehicle),
+          hp: Math.round(this.health),
+          alive: this.health > 0,
+        });
+      }
+    }
+  }
+
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
+    this.coopClient?.disconnect();
+    this.coopClient = null;
+    this.clearRemotePlayers();
     window.removeEventListener('resize', this.onResizeBound);
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);

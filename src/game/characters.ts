@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CharacterGender, DRESS_CODES, DressCodeId, WeaponId } from './types';
+import { ActionState, CharacterGender, DRESS_CODES, DressCodeId, WeaponId } from './types';
 
 export interface HumanRig {
   root: THREE.Group;
@@ -712,28 +712,157 @@ export function animateHumanRig(
     deadProgress: number;
     hasWeapon: boolean;
     dt: number;
+    actionState?: ActionState;
+    actionTime?: number;
   }
 ) {
-  const { phase, speedNorm, isGrounded, isCrouching, isAiming, recoil, meleeSwing, deadProgress, hasWeapon } = params;
+  const {
+    phase,
+    speedNorm,
+    isGrounded,
+    isCrouching,
+    isAiming,
+    recoil,
+    meleeSwing,
+    deadProgress,
+    hasWeapon,
+    actionState,
+    actionTime = 0,
+  } = params;
 
-  if (deadProgress > 0) {
-    rig.root.rotation.x = THREE.MathUtils.lerp(0, -Math.PI / 2, deadProgress);
-    rig.hips.position.y = THREE.MathUtils.lerp(0.92, 0.22, deadProgress);
+  const hScale = rig.bodyHeight / 1.8;
+
+  if (deadProgress > 0 || actionState === 'death') {
+    const dp = actionState === 'death' ? Math.min(1, actionTime / 0.75) : deadProgress;
+    rig.root.rotation.x = THREE.MathUtils.lerp(0, -Math.PI / 2, dp);
+    rig.hips.position.y = THREE.MathUtils.lerp(0.92 * hScale, 0.22 * hScale, dp);
+    rig.leftArm.rotation.z = THREE.MathUtils.lerp(0, -0.8, dp);
+    rig.rightArm.rotation.z = THREE.MathUtils.lerp(0, 0.8, dp);
     rig.shadowDisc.scale.setScalar(1.3);
     return;
   }
   rig.root.rotation.x = 0;
+  rig.shadowDisc.scale.setScalar(1);
+  rig.leftArm.rotation.z = THREE.MathUtils.damp(rig.leftArm.rotation.z, 0, 12, params.dt);
+  rig.rightArm.rotation.z = THREE.MathUtils.damp(rig.rightArm.rotation.z, 0, 12, params.dt);
+  rig.head.rotation.x = THREE.MathUtils.damp(rig.head.rotation.x, 0, 12, params.dt);
 
-  const baseHipY = (isCrouching ? 0.68 : 0.95) * (rig.bodyHeight / 1.8);
-  const bob = speedNorm > 0.08 && isGrounded ? Math.abs(Math.sin(phase * 2)) * (0.042 * speedNorm) : Math.sin(phase * 0.5) * 0.01;
+  // Explicit activity overrides for full 16-action preview & synced online co-op
+  if (actionState === 'drive') {
+    const sway = Math.sin(actionTime * 2.2) * 0.12;
+    rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, 0.54 * hScale, 14, params.dt);
+    rig.torso.rotation.x = -0.1;
+    rig.torso.rotation.y = sway * 0.25;
+    rig.head.rotation.y = sway * 0.4;
+    rig.leftLeg.rotation.x = -1.42;
+    rig.rightLeg.rotation.x = -1.42;
+    rig.leftShin.rotation.x = 1.32;
+    rig.rightShin.rotation.x = 1.32;
+    rig.leftArm.rotation.x = -1.12;
+    rig.leftArm.rotation.y = 0.26 + sway * 0.25;
+    rig.leftForearm.rotation.x = -0.45;
+    rig.rightArm.rotation.x = -1.12;
+    rig.rightArm.rotation.y = -0.26 + sway * 0.25;
+    rig.rightForearm.rotation.x = -0.45;
+    return;
+  }
+
+  if (actionState === 'reload') {
+    const p = Math.sin((actionTime % 1.4) / 1.4 * Math.PI);
+    rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, 0.9 * hScale, 14, params.dt);
+    rig.torso.rotation.x = 0.16 * p;
+    rig.torso.rotation.y = 0.1 * p;
+    rig.head.rotation.x = 0.24 * p;
+    rig.leftLeg.rotation.x = -0.14;
+    rig.rightLeg.rotation.x = 0.12;
+    rig.leftShin.rotation.x = 0.2;
+    rig.rightShin.rotation.x = 0.15;
+    rig.rightArm.rotation.x = -1.05 + 0.18 * p;
+    rig.rightArm.rotation.y = -0.22;
+    rig.rightForearm.rotation.x = -0.68;
+    rig.leftArm.rotation.x = -0.62 - 0.58 * p;
+    rig.leftArm.rotation.y = 0.58;
+    rig.leftForearm.rotation.x = -0.95 - 0.2 * Math.sin(actionTime * 8);
+    return;
+  }
+
+  if (actionState === 'heal') {
+    const pulse = Math.sin(actionTime * 4.5);
+    rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, 0.72 * hScale, 12, params.dt);
+    rig.torso.rotation.x = 0.26;
+    rig.torso.rotation.y = pulse * 0.05;
+    rig.head.rotation.x = 0.34;
+    rig.leftLeg.rotation.x = -0.58;
+    rig.rightLeg.rotation.x = -0.52;
+    rig.leftShin.rotation.x = 0.92;
+    rig.rightShin.rotation.x = 0.85;
+    rig.leftArm.rotation.x = -0.95 + pulse * 0.1;
+    rig.leftArm.rotation.y = 0.62;
+    rig.leftForearm.rotation.x = -1.2;
+    rig.rightArm.rotation.x = -0.88 - pulse * 0.1;
+    rig.rightArm.rotation.y = -0.58;
+    rig.rightForearm.rotation.x = -1.15;
+    return;
+  }
+
+  if (actionState === 'throw_grenade') {
+    const cycle = (actionTime % 0.9) / 0.9;
+    const wind = Math.sin(cycle * Math.PI * 2);
+    rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, 0.92 * hScale, 14, params.dt);
+    rig.torso.rotation.x = -0.1 + Math.max(0, cycle - 0.4) * 0.45;
+    rig.torso.rotation.y = -0.35 + cycle * 0.85;
+    rig.rightArm.rotation.x = cycle < 0.45 ? -2.2 - wind * 0.2 : -1.1 + (cycle - 0.45) * 1.4;
+    rig.rightArm.rotation.y = -0.2 + cycle * 0.4;
+    rig.rightForearm.rotation.x = cycle < 0.45 ? -0.9 : -0.2;
+    rig.leftArm.rotation.x = -0.9 + cycle * 0.7;
+    rig.leftArm.rotation.y = 0.25;
+    rig.leftForearm.rotation.x = -0.35;
+    rig.leftLeg.rotation.x = -0.2;
+    rig.rightLeg.rotation.x = 0.22;
+    return;
+  }
+
+  if (actionState === 'interact') {
+    const p = Math.sin((actionTime % 0.95) / 0.95 * Math.PI);
+    rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, (0.95 - 0.14 * p) * hScale, 12, params.dt);
+    rig.torso.rotation.x = 0.36 * p;
+    rig.head.rotation.x = 0.18 * p;
+    rig.rightArm.rotation.x = -1.35 * p - 0.25;
+    rig.rightArm.rotation.y = -0.1;
+    rig.rightForearm.rotation.x = -0.25;
+    rig.leftArm.rotation.x = -0.7 * p - 0.2;
+    rig.leftForearm.rotation.x = -0.35;
+    rig.leftLeg.rotation.x = -0.28 * p;
+    rig.rightLeg.rotation.x = -0.16 * p;
+    rig.leftShin.rotation.x = 0.45 * p;
+    rig.rightShin.rotation.x = 0.3 * p;
+    return;
+  }
+
+  const effectiveCrouch = isCrouching || actionState === 'crouch_idle' || actionState === 'crouch_walk';
+  const effectiveSpeed =
+    actionState === 'sprint'
+      ? Math.max(speedNorm, 1.35)
+      : actionState === 'run'
+      ? Math.max(speedNorm, 0.95)
+      : actionState === 'walk' || actionState === 'crouch_walk'
+      ? Math.max(speedNorm, 0.52)
+      : speedNorm;
+  const effectiveGrounded = actionState === 'jump' ? false : isGrounded;
+  const effectiveAim = isAiming || actionState === 'aim' || actionState === 'shoot';
+  const effectiveRecoil = actionState === 'shoot' ? Math.max(recoil, Math.abs(Math.sin(actionTime * 14)) * 0.9) : recoil;
+  const effectiveMelee = actionState === 'melee' ? Math.max(meleeSwing, Math.sin((actionTime % 0.55) / 0.55 * Math.PI)) : meleeSwing;
+
+  const baseHipY = (effectiveCrouch ? 0.68 : 0.95) * hScale;
+  const bob = effectiveSpeed > 0.08 && effectiveGrounded ? Math.abs(Math.sin(phase * 2)) * (0.042 * Math.min(1.3, effectiveSpeed)) : Math.sin(phase * 0.5) * 0.01;
   rig.hips.position.y = THREE.MathUtils.damp(rig.hips.position.y, baseHipY + bob, 14, params.dt);
 
-  const stride = speedNorm * 0.72;
-  if (isGrounded) {
-    rig.leftLeg.rotation.x = Math.sin(phase) * stride + (isCrouching ? -0.45 : 0);
-    rig.rightLeg.rotation.x = -Math.sin(phase) * stride + (isCrouching ? -0.45 : 0);
-    rig.leftShin.rotation.x = Math.max(0, -Math.sin(phase) * stride * 0.75) + (isCrouching ? 0.72 : 0);
-    rig.rightShin.rotation.x = Math.max(0, Math.sin(phase) * stride * 0.75) + (isCrouching ? 0.72 : 0);
+  const stride = Math.min(1.1, effectiveSpeed * 0.72);
+  if (effectiveGrounded) {
+    rig.leftLeg.rotation.x = Math.sin(phase) * stride + (effectiveCrouch ? -0.45 : 0);
+    rig.rightLeg.rotation.x = -Math.sin(phase) * stride + (effectiveCrouch ? -0.45 : 0);
+    rig.leftShin.rotation.x = Math.max(0, -Math.sin(phase) * stride * 0.75) + (effectiveCrouch ? 0.72 : 0);
+    rig.rightShin.rotation.x = Math.max(0, Math.sin(phase) * stride * 0.75) + (effectiveCrouch ? 0.72 : 0);
   } else {
     rig.leftLeg.rotation.x = -0.35;
     rig.rightLeg.rotation.x = 0.28;
@@ -741,16 +870,16 @@ export function animateHumanRig(
     rig.rightShin.rotation.x = 0.3;
   }
 
-  rig.torso.rotation.x = isCrouching ? 0.24 : speedNorm * 0.08;
-  rig.torso.rotation.y = Math.sin(phase) * 0.055 * speedNorm;
-  rig.head.rotation.y = Math.sin(phase * 0.35) * (speedNorm < 0.1 ? 0.05 : 0);
+  rig.torso.rotation.x = effectiveCrouch ? 0.24 : effectiveSpeed * (actionState === 'sprint' ? 0.16 : 0.08);
+  rig.torso.rotation.y = Math.sin(phase) * 0.055 * effectiveSpeed - effectiveMelee * 0.45;
+  rig.head.rotation.y = Math.sin(phase * 0.35) * (effectiveSpeed < 0.1 ? 0.05 : 0);
 
   if (hasWeapon) {
-    const aimRaise = isAiming ? -1.48 : -0.95;
-    rig.rightArm.rotation.x = aimRaise - recoil * 0.35 - meleeSwing * 1.1;
-    rig.rightArm.rotation.y = -0.08 - meleeSwing * 0.7;
-    rig.rightForearm.rotation.x = isAiming ? -0.18 : -0.58;
-    rig.leftArm.rotation.x = isAiming ? -1.32 : -0.68 + Math.sin(phase) * stride * 0.25;
+    const aimRaise = effectiveAim ? -1.48 : actionState === 'sprint' ? -0.65 : -0.95;
+    rig.rightArm.rotation.x = aimRaise - effectiveRecoil * 0.35 - effectiveMelee * 1.1;
+    rig.rightArm.rotation.y = -0.08 - effectiveMelee * 0.7;
+    rig.rightForearm.rotation.x = effectiveAim ? -0.18 : -0.58;
+    rig.leftArm.rotation.x = effectiveAim ? -1.32 : -0.68 + Math.sin(phase) * stride * 0.25;
     rig.leftArm.rotation.y = 0.48;
     rig.leftForearm.rotation.x = -0.52;
   } else {

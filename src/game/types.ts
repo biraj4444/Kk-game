@@ -233,10 +233,74 @@ export const WEAPONS: Record<WeaponId, WeaponSpec> = {
 
 export const WEAPON_ORDER: WeaponId[] = ['pistol', 'rifle', 'shotgun', 'sniper'];
 
+export type ActionState =
+  | 'idle'
+  | 'walk'
+  | 'run'
+  | 'sprint'
+  | 'crouch_idle'
+  | 'crouch_walk'
+  | 'jump'
+  | 'aim'
+  | 'shoot'
+  | 'reload'
+  | 'melee'
+  | 'throw_grenade'
+  | 'heal'
+  | 'drive'
+  | 'interact'
+  | 'death';
+
+export const ACTION_STATE_LIST: { id: ActionState; label: string; group: 'locomotion' | 'combat' | 'activity' }[] = [
+  { id: 'idle', label: 'Idle', group: 'locomotion' },
+  { id: 'walk', label: 'Walk', group: 'locomotion' },
+  { id: 'run', label: 'Run', group: 'locomotion' },
+  { id: 'sprint', label: 'Sprint', group: 'locomotion' },
+  { id: 'crouch_idle', label: 'Crouch Idle', group: 'locomotion' },
+  { id: 'crouch_walk', label: 'Crouch Walk', group: 'locomotion' },
+  { id: 'jump', label: 'Jump', group: 'locomotion' },
+  { id: 'aim', label: 'Aim', group: 'combat' },
+  { id: 'shoot', label: 'Shoot', group: 'combat' },
+  { id: 'reload', label: 'Reload', group: 'combat' },
+  { id: 'melee', label: 'Melee', group: 'combat' },
+  { id: 'throw_grenade', label: 'Throw', group: 'combat' },
+  { id: 'heal', label: 'Heal', group: 'activity' },
+  { id: 'drive', label: 'Drive', group: 'activity' },
+  { id: 'interact', label: 'Interact', group: 'activity' },
+  { id: 'death', label: 'Death', group: 'activity' },
+];
+
+export interface AnimationSettings {
+  enableRetargeting: boolean;
+  preferUploadedClips: boolean;
+  playbackSpeed: number;
+  blendDuration: number;
+  stripRootMotion: boolean;
+  activePackId: string | null;
+}
+
+export const DEFAULT_ANIMATION_SETTINGS: AnimationSettings = {
+  enableRetargeting: true,
+  preferUploadedClips: true,
+  playbackSpeed: 1.0,
+  blendDuration: 0.16,
+  stripRootMotion: true,
+  activePackId: null,
+};
+
+export interface SharedAnimPackRecord {
+  id: string;
+  name: string;
+  sizeBytes: number;
+  clipNames: string[];
+  mappedActions: Partial<Record<ActionState, string>>;
+  uploadedAt: number;
+}
+
 export interface MinimapEntity {
   x: number;
   z: number;
-  kind: 'enemy' | 'supplier' | 'civilian' | 'animal' | 'loot' | 'objective' | 'box' | 'vehicle';
+  kind: 'enemy' | 'supplier' | 'civilian' | 'animal' | 'loot' | 'objective' | 'box' | 'vehicle' | 'teammate';
   alert?: boolean;
 }
 
@@ -288,6 +352,7 @@ export interface HudSnapshot {
   cameraMode: 'fpp' | 'tpp';
   timeOfDay: 'day' | 'twilight' | 'night';
   level: number;
+  levelName?: string;
   coins: number;
   levelRewardCoins: number;
   medkits: number;
@@ -298,6 +363,11 @@ export interface HudSnapshot {
   vehicleSpeedKmh: number;
   vehicleName: string | null;
   isUnderground: boolean;
+  activeAction?: ActionState;
+  coopStatus?: 'connecting' | 'connected' | 'offline';
+  coopRoom?: string;
+  coopOnlineCount?: number;
+  coopEnemiesDefeated?: number;
 }
 
 export interface HeroAppearance {
@@ -371,6 +441,26 @@ export interface ModRuntimeStatus {
   meshCount: number;
 }
 
+export type ModelFormatId = 'glb' | 'gltf' | 'fbx' | 'obj' | 'stl' | 'ply' | 'dae' | 'zip' | 'unknown';
+
+export interface ModelDiagnosticsSummary {
+  format: ModelFormatId;
+  detectedExtensions: string[];
+  decodersUsed: string[];
+  meshCount: number;
+  vertexCount: number;
+  triangleCount: number;
+  materialCount: number;
+  textureCount: number;
+  animationCount: number;
+  animationNames: string[];
+  originalDimensions: [number, number, number];
+  warnings: string[];
+  missingAssets: string[];
+  companionCount: number;
+  generator?: string;
+}
+
 export interface CustomModelRecord {
   id: string;
   name: string;
@@ -380,6 +470,11 @@ export interface CustomModelRecord {
   yawOffsetDeg: number;
   uploadedAt: number;
   target: 'hero';
+  format?: ModelFormatId;
+  mainFileName?: string;
+  revision?: number;
+  companionFiles?: string[];
+  diagnostics?: ModelDiagnosticsSummary;
 }
 
 export interface GraphicsOverrides {

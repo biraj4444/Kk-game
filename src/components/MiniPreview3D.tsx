@@ -1,15 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RotateCcw } from 'lucide-react';
+import { Loader2, RotateCcw } from 'lucide-react';
 import { animateHumanRig, createHumanRig } from '../game/characters';
 import { TIME_OF_DAY_PRESETS, TimeOfDayPreset } from '../game/gameConfig';
-import { loadModelBinary } from '../game/modStorage';
-import { applySettledGltfTransform, prepareAndSettleGltf } from '../game/gltfNormalize';
+import { loadModelBundle } from '../game/modStorage';
+import { applySettledGltfTransform, disposeObject3D, SettledGltfInfo } from '../game/gltfNormalize';
+import {
+  createRetargetedAnimationController,
+  loadAnimationSettings,
+  RetargetedAnimationBundle,
+  setRetargetedAction,
+  SkeletonRetargetProfile,
+} from '../game/animationRetarget';
+import { parseModelBundle } from '../game/modelPipeline';
 import { buildSceneObjectMesh, SceneObjectRecord } from '../game/sceneObjects';
 import { createProceduralTextures } from '../game/textures';
-import { CharacterGender, CustomModelRecord, DressCodeId } from '../game/types';
+import {
+  ActionState,
+  AnimationSettings,
+  CharacterGender,
+  CustomModelRecord,
+  DressCodeId,
+} from '../game/types';
 
 export type PreviewSubject = 'hero' | 'tree' | 'house' | 'vehicle' | 'custom_code' | 'scene_object';
 
@@ -22,6 +35,12 @@ interface MiniPreview3DProps {
   customCode?: string;
   sceneObject?: SceneObjectRecord | null;
   heightClass?: string;
+  previewAction?: ActionState;
+  animSettings?: AnimationSettings;
+  onRetargetInfo?: (info: {
+    profile: SkeletonRetargetProfile;
+    sourceByAction: Partial<Record<ActionState, 'embedded' | 'shared_pack' | 'retargeted'>>;
+  } | null) => void;
 }
 
 export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
@@ -33,6 +52,9 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
   customCode = '',
   sceneObject = null,
   heightClass = 'h-64',
+  previewAction = 'idle',
+  animSettings,
+  onRetargetInfo,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [yaw, setYaw] = useState(0.55);
@@ -40,9 +62,44 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
   const [dist, setDist] = useState(5.2);
   const dragRef = useRef<{ x: number; y: number } | null>(null);
   const [errorText, setErrorText] = useState<string | null>(null);
+  const [adviceText, setAdviceText] = useState<string | null>(null);
+  const [isLoadingModel, setIsLoadingModel] = useState(false);
+
+  const previewActionRef = useRef<ActionState>(previewAction);
+  const actionTimeRef = useRef(0);
+  if (previewActionRef.current !== previewAction) {
+    previewActionRef.current = previewAction;
+    actionTimeRef.current = 0;
+  }
+  const animSettingsRef = useRef<AnimationSettings>(animSettings ?? loadAnimationSettings());
+  animSettingsRef.current = animSettings ?? loadAnimationSettings();
+  const retargetRef = useRef<RetargetedAnimationBundle | null>(null);
+  const onRetargetInfoRef = useRef(onRetargetInfo);
+  onRetargetInfoRef.current = onRetargetInfo;
 
   const viewRef = useRef({ yaw, pitch, dist });
   viewRef.current = { yaw, pitch, dist };
+
+  // Keep loaded custom model references so slider drags transform instantaneously
+  // without destroying the WebGL context or re-parsing the binary!
+  const customRootRef = useRef<THREE.Object3D | null>(null);
+  const customSettledRef = useRef<SettledGltfInfo | null>(null);
+  const customTransformRef = useRef({
+    scale: customModel?.scale ?? 1,
+    yOffset: customModel?.yOffset ?? 0,
+    yawOffsetDeg: customModel?.yawOffsetDeg ?? 0,
+  });
+  customTransformRef.current = {
+    scale: customModel?.scale ?? 1,
+    yOffset: customModel?.yOffset ?? 0,
+    yawOffsetDeg: customModel?.yawOffsetDeg ?? 0,
+  };
+
+  const customModelId = customModel?.id ?? null;
+  const customModelName = customModel?.mainFileName ?? customModel?.name ?? 'model.glb';
+  const customModelRevision = customModel?.revision ?? customModel?.uploadedAt ?? 0;
+  const activePackId = animSettings?.activePackId ?? null;
+  const enableRetargetKey = animSettings ? `${animSettings.enableRetargeting}_${animSettings.preferUploadedClips}_${animSettings.stripRootMotion}` : 'default';
 
   useEffect(() => {
     const objKind = sceneObject?.kind;
@@ -53,10 +110,26 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     }
   }, [subject, sceneObject?.kind]);
 
+  // Lightweight transform-only update (zero WebGL teardown when dragging sliders)
+  useEffect(() => {
+    if (!customRootRef.current || !customSettledRef.current) return;
+    applySettledGltfTransform(
+      customRootRef.current,
+      customSettledRef.current,
+      customModel?.scale ?? 1,
+      customModel?.yOffset ?? 0,
+      customModel?.yawOffsetDeg ?? 0
+    );
+  }, [customModel?.scale, customModel?.yOffset, customModel?.yawOffsetDeg]);
+
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     setErrorText(null);
+    setAdviceText(null);
+    setIsLoadingModel(false);
+    customRootRef.current = null;
+    customSettledRef.current = null;
 
     const w = Math.max(120, el.clientWidth || 320);
     const h = Math.max(120, el.clientHeight || 240);
@@ -65,7 +138,8 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     try {
       renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'low-power' });
     } catch {
-      setErrorText('3D preview unavailable on this device.');
+      setErrorText('3D preview unavailable on this device (WebGL context limit reached).');
+      setAdviceText('Close other 3D tabs or reload the page.');
       return;
     }
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -76,18 +150,29 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     el.innerHTML = '';
     el.appendChild(renderer.domElement);
 
+    let contextLost = false;
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      setErrorText('WebGL preview paused (GPU context lost).');
+      setAdviceText('Tap another tab or reload to restore the 3D preview.');
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+
     const scene = new THREE.Scene();
     const spec = TIME_OF_DAY_PRESETS[timeOfDay];
     scene.background = new THREE.Color(spec.skyColor);
+    let envTex: THREE.Texture | null = null;
     try {
       const pmrem = new THREE.PMREMGenerator(renderer);
-      scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      scene.environment = envTex;
       pmrem.dispose();
     } catch {
       // Fallback gracefully to direct lights if PMREM is unsupported
     }
 
-    const camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 150);
+    const camera = new THREE.PerspectiveCamera(42, w / h, 0.05, 180);
 
     // Lighting matching selected Time of Day
     const hemi = new THREE.HemisphereLight(spec.hemiSky, spec.hemiGround, spec.hemiIntensity);
@@ -112,6 +197,7 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     scene.add(stage);
 
     let disposed = false;
+    let loadToken = 0;
     let frameId = 0;
     let mixer: THREE.AnimationMixer | null = null;
     let heroRig: ReturnType<typeof createHumanRig> | null = null;
@@ -119,43 +205,113 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     let lookTargetY = 1.0;
 
     if (subject === 'hero') {
-      lookTargetY = 1.05;
-      if (customModel) {
+      lookTargetY = 1.0;
+      if (customModelId) {
+        const myToken = ++loadToken;
+        setIsLoadingModel(true);
         void (async () => {
-          const buf = await loadModelBinary(customModel.id);
-          if (!buf || disposed) return;
-          const loader = new GLTFLoader();
-          loader.parse(
-            buf,
-            '',
-            (gltf) => {
-              if (disposed) return;
-              const root = gltf.scene;
-              const settled = prepareAndSettleGltf(root, 1.8, {
-                castShadow: false,
-                maxAnisotropy: 4,
-              });
-              applySettledGltfTransform(
-                root,
-                settled,
-                customModel.scale,
-                customModel.yOffset,
-                customModel.yawOffsetDeg
-              );
-              stage.add(root);
-              if (gltf.animations.length > 0) {
-                mixer = new THREE.AnimationMixer(root);
-                const idleClip =
-                  gltf.animations.find((c) => /idle|breath|stand/i.test(c.name)) ?? gltf.animations[0];
-                mixer.clipAction(idleClip).play();
-              }
-            },
-            () => {
-              if (!disposed) setErrorText('Could not parse uploaded 3D model.');
+          try {
+            const bundle = await loadModelBundle(customModelId, customModelName);
+            if (disposed || myToken !== loadToken) return;
+            if (!bundle) {
+              setIsLoadingModel(false);
+              setErrorText('Saved model file is missing from browser storage.');
+              setAdviceText('Re-upload the model or delete this entry and revert to default.');
+              return;
             }
-          );
+
+            const targetH = gender === 'woman' ? 1.68 : 1.8;
+            const parsed = await parseModelBundle(bundle, {
+              targetHeight: targetH,
+              renderer,
+              castShadow: false,
+              maxAnisotropy: Math.min(4, renderer.capabilities.getMaxAnisotropy()),
+            });
+            if (disposed || myToken !== loadToken) {
+              if (parsed.root) disposeObject3D(parsed.root);
+              return;
+            }
+
+            setIsLoadingModel(false);
+            if (!parsed.ok || !parsed.root || !parsed.settled) {
+              setErrorText(parsed.error || 'Could not parse uploaded 3D model.');
+              setAdviceText(parsed.advice?.[0] ?? null);
+              return;
+            }
+
+            // Guarantee previous contents on stage are completely cleared before adding new model
+            while (stage.children.length > 0) {
+              const old = stage.children[0];
+              stage.remove(old);
+              disposeObject3D(old);
+            }
+
+            customRootRef.current = parsed.root;
+            customSettledRef.current = parsed.settled;
+            const tr = customTransformRef.current;
+            applySettledGltfTransform(parsed.root, parsed.settled, tr.scale, tr.yOffset, tr.yawOffsetDeg);
+            stage.add(parsed.root);
+
+            // Auto-frame preview camera so model is NEVER invisible or cut off
+            stage.updateMatrixWorld(true);
+            const box = new THREE.Box3().setFromObject(parsed.root);
+            if (!box.isEmpty()) {
+              const size = new THREE.Vector3();
+              const center = new THREE.Vector3();
+              box.getSize(size);
+              box.getCenter(center);
+              lookTargetY = Math.max(0.4, center.y);
+              const maxSpan = Math.max(size.x, size.y, size.z, 1.0);
+              const idealDist = Math.max(2.6, Math.min(18, maxSpan * 2.15));
+              setDist(idealDist);
+            }
+
+            const effectiveSettings = animSettingsRef.current;
+            let packClips: THREE.AnimationClip[] = [];
+            if (effectiveSettings.activePackId) {
+              const packBundle = await loadModelBundle(effectiveSettings.activePackId, 'anim_pack.glb');
+              if (packBundle) {
+                const packParsed = await parseModelBundle(packBundle, {
+                  targetHeight: 1.8,
+                  castShadow: false,
+                  maxAnisotropy: 1,
+                });
+                if (packParsed.root) disposeObject3D(packParsed.root);
+                if (packParsed.ok && packParsed.animations) {
+                  packClips = packParsed.animations;
+                }
+              }
+            }
+            if (disposed || myToken !== loadToken) return;
+
+            const bundleCtrl = createRetargetedAnimationController(
+              parsed.root,
+              parsed.animations ?? [],
+              packClips,
+              effectiveSettings
+            );
+            retargetRef.current = bundleCtrl;
+            if (bundleCtrl.mixer) {
+              mixer = bundleCtrl.mixer;
+              setRetargetedAction(bundleCtrl, previewActionRef.current, {
+                blendSec: effectiveSettings.blendDuration,
+                restart: true,
+              });
+            }
+            onRetargetInfoRef.current?.({
+              profile: bundleCtrl.profile,
+              sourceByAction: bundleCtrl.sourceByAction,
+            });
+          } catch (err) {
+            if (!disposed && myToken === loadToken) {
+              setIsLoadingModel(false);
+              setErrorText(err instanceof Error ? err.message : 'Failed to load uploaded 3D model.');
+              setAdviceText('Re-export as an uncompressed binary .glb and upload again.');
+            }
+          }
         })();
       } else {
+        onRetargetInfoRef.current?.(null);
         heroRig = createHumanRig({
           gender,
           dressCode,
@@ -319,27 +475,42 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
     let last = performance.now();
     let elapsed = 0;
     const render = () => {
-      if (disposed) return;
+      if (disposed || contextLost) return;
       const now = performance.now();
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       elapsed += dt;
 
+      const actState = previewActionRef.current;
+      actionTimeRef.current += dt * animSettingsRef.current.playbackSpeed;
+
       if (heroRig) {
+        const previewSpeed =
+          actState === 'sprint' ? 1.35 : actState === 'run' ? 0.95 : actState === 'walk' || actState === 'crouch_walk' ? 0.55 : 0;
         animateHumanRig(heroRig, {
-          phase: elapsed * 1.4,
-          speedNorm: 0,
-          isGrounded: true,
-          isCrouching: false,
-          isAiming: false,
-          recoil: 0,
-          meleeSwing: 0,
-          deadProgress: 0,
+          phase: actionTimeRef.current * (previewSpeed > 0 ? 7.5 * previewSpeed : 1.4),
+          speedNorm: previewSpeed,
+          isGrounded: actState !== 'jump',
+          isCrouching: actState === 'crouch_idle' || actState === 'crouch_walk',
+          isAiming: actState === 'aim' || actState === 'shoot',
+          recoil: actState === 'shoot' ? 0.6 : 0,
+          meleeSwing: actState === 'melee' ? 0.8 : 0,
+          deadProgress: actState === 'death' ? Math.min(1, actionTimeRef.current / 0.8) : 0,
           hasWeapon: true,
           dt,
+          actionState: actState,
+          actionTime: actionTimeRef.current,
         });
       }
-      if (mixer) mixer.update(dt);
+      if (retargetRef.current?.mixer) {
+        setRetargetedAction(retargetRef.current, actState, {
+          blendSec: animSettingsRef.current.blendDuration,
+          timeScale: 1.0,
+        });
+        retargetRef.current.mixer.update(dt * animSettingsRef.current.playbackSpeed);
+      } else if (mixer) {
+        mixer.update(dt * animSettingsRef.current.playbackSpeed);
+      }
       if (customUpdate) {
         try {
           customUpdate(dt, elapsed);
@@ -372,17 +543,21 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
 
     return () => {
       disposed = true;
+      loadToken++;
       cancelAnimationFrame(frameId);
       ro.disconnect();
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      customRootRef.current = null;
+      customSettledRef.current = null;
+      retargetRef.current = null;
+      if (mixer) {
+        mixer.stopAllAction();
+        mixer = null;
+      }
+      disposeObject3D(stage);
+      disposeObject3D(disc);
+      if (envTex) envTex.dispose();
       textures.dispose();
-      stage.traverse((o) => {
-        const m = o as THREE.Mesh;
-        if (m.geometry) m.geometry.dispose();
-        if (m.material) {
-          const mats = Array.isArray(m.material) ? m.material : [m.material];
-          mats.forEach((mt) => mt.dispose());
-        }
-      });
       renderer.dispose();
       try {
         renderer.forceContextLoss();
@@ -390,7 +565,7 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
         // ignore
       }
     };
-  }, [subject, gender, dressCode, customModel, timeOfDay, customCode, sceneObject]);
+  }, [subject, gender, dressCode, customModelId, customModelName, customModelRevision, activePackId, enableRetargetKey, timeOfDay, customCode, sceneObject]);
 
   return (
     <div className={`relative w-full overflow-hidden rounded-lg border border-white/12 bg-[#070b10] ${heightClass}`}>
@@ -414,11 +589,11 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
         }}
         onWheel={(e) => {
           e.preventDefault();
-          setDist((d) => Math.max(2, Math.min(28, d + e.deltaY * 0.01)));
+          setDist((d) => Math.max(1.8, Math.min(30, d + e.deltaY * 0.01)));
         }}
       />
 
-      <div className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-slate-300">
+      <div className="pointer-events-none absolute left-2 top-2 rounded bg-black/65 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-slate-300">
         3D Preview · Drag to rotate
       </div>
 
@@ -434,9 +609,19 @@ export const MiniPreview3D: React.FC<MiniPreview3DProps> = ({
         <RotateCcw className="h-3 w-3" />
       </button>
 
+      {isLoadingModel && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45">
+          <div className="flex items-center gap-2 rounded-lg border border-amber-400/35 bg-[#0c131b]/95 px-3 py-2 text-xs text-amber-200">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            Decoding 3D model...
+          </div>
+        </div>
+      )}
+
       {errorText && (
-        <div className="absolute inset-x-2 bottom-2 rounded bg-red-950/90 px-2 py-1 font-mono-num text-[10px] text-red-200">
-          {errorText}
+        <div className="absolute inset-x-2 bottom-2 rounded-lg border border-red-400/40 bg-red-950/95 px-3 py-2 text-[11px] text-red-100">
+          <div className="font-semibold">{errorText}</div>
+          {adviceText && <div className="mt-0.5 text-[10px] text-red-200/90">{adviceText}</div>}
         </div>
       )}
     </div>

@@ -6,17 +6,23 @@ export interface SettledGltfInfo {
   centerX: number;
   centerZ: number;
   originalHeight: number;
+  originalSize: [number, number, number];
   meshCount: number;
+  vertexCount: number;
+  triangleCount: number;
+  materialCount: number;
   texturedMaterials: number;
+  repairedNormals: number;
+  repairedMaterials: number;
+}
+
+function isFinitePositive(n: number): boolean {
+  return Number.isFinite(n) && n > 0;
 }
 
 /**
- * Shared GLB/GLTF ground-settlement & embedded PBR material normalizer.
- * - Forces matrix update before measuring exact Box3 (works on Blender rotated exports & rigs).
- * - Uniformly scales model to natural target height (1.80m man / 1.68m woman).
- * - Horizontally centers X/Z around pivot so character aligns with collider & shadow disc.
- * - Seats bottom strictly flush on y = 0 so feet never float or sink into terrain.
- * - Properly configures embedded textures (SRGB albedo/emissive, linear data maps, anisotropy, shadows).
+ * Shared 3D model ground-settlement, geometry repair & PBR material normalizer.
+ * Works across GLB, GLTF, FBX, OBJ, STL, PLY, and Collada imports.
  */
 export function prepareAndSettleGltf(
   root: THREE.Object3D,
@@ -26,7 +32,11 @@ export function prepareAndSettleGltf(
   const { castShadow = true, maxAnisotropy = 4 } = options;
 
   let meshCount = 0;
+  let vertexCount = 0;
+  let triangleCount = 0;
   let texturedMaterials = 0;
+  let repairedNormals = 0;
+  let repairedMaterials = 0;
   const seenMats = new Set<THREE.Material>();
 
   root.traverse((obj) => {
@@ -35,13 +45,55 @@ export function prepareAndSettleGltf(
     meshCount++;
     mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
-    mesh.frustumCulled = false; // Skinned GLB rigs can pop out if bind-pose bounds differ
+    mesh.frustumCulled = false; // Skinned rigs can pop out if bind-pose bounds differ
 
-    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const rawMat of mats) {
-      if (!rawMat || seenMats.has(rawMat)) continue;
+    const geom = mesh.geometry;
+    if (geom) {
+      const posAttr = geom.getAttribute('position');
+      if (posAttr) {
+        vertexCount += posAttr.count;
+        if (geom.index) {
+          triangleCount += Math.floor(geom.index.count / 3);
+        } else {
+          triangleCount += Math.floor(posAttr.count / 3);
+        }
+      }
+      if (!geom.getAttribute('normal') && posAttr && posAttr.count > 0) {
+        try {
+          geom.computeVertexNormals();
+          repairedNormals++;
+        } catch {
+          // ignore invalid geometry
+        }
+      }
+    }
+
+    // Ensure every mesh has at least one valid material (STL/OBJ/untextured imports)
+    if (!mesh.material || (Array.isArray(mesh.material) && mesh.material.length === 0)) {
+      mesh.material = new THREE.MeshStandardMaterial({
+        color: 0x9aa4b2,
+        roughness: 0.62,
+        metalness: 0.12,
+      });
+      repairedMaterials++;
+    }
+
+    const rawMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const hasVertexColors = Boolean(geom?.getAttribute('color'));
+
+    for (let i = 0; i < rawMats.length; i++) {
+      const rawMat = rawMats[i];
+      if (!rawMat) continue;
+
+      // Upgrade basic/lambert/phong legacy imports only when needed for PBR safety
+      if (seenMats.has(rawMat)) continue;
       seenMats.add(rawMat);
+
       const m = rawMat as THREE.MeshStandardMaterial;
+
+      if (hasVertexColors && !m.map) {
+        m.vertexColors = true;
+      }
 
       // Ensure embedded color textures render accurately in linear/ACES pipeline
       if (m.map) {
@@ -56,8 +108,16 @@ export function prepareAndSettleGltf(
       if (m.normalMap) m.normalMap.anisotropy = maxAnisotropy;
       if (m.roughnessMap) m.roughnessMap.anisotropy = maxAnisotropy;
       if (m.metalnessMap) m.metalnessMap.anisotropy = maxAnisotropy;
+      if (m.aoMap) m.aoMap.anisotropy = maxAnisotropy;
 
-      // Guard against alpha-masked hair/foliage sorting artifacts on uploaded GLBs
+      // Fix invisible fully-transparent FBX/GLTF materials exported with opacity=0 by mistake
+      if (typeof m.opacity === 'number' && m.opacity <= 0.01 && !m.map && !m.alphaMap) {
+        m.opacity = 1;
+        m.transparent = false;
+        repairedMaterials++;
+      }
+
+      // Guard against alpha-masked hair/foliage sorting artifacts on uploaded models
       if (m.alphaTest > 0) {
         m.side = THREE.DoubleSide;
         m.depthWrite = true;
@@ -66,10 +126,30 @@ export function prepareAndSettleGltf(
         m.depthWrite = true;
       }
 
-      // Prevent completely flat dead-plastic shading when GLB exports omit roughness
+      // Prevent completely flat dead-plastic shading when exports omit roughness
       if (typeof m.roughness === 'number' && m.roughness > 0.98 && !m.roughnessMap) {
-        m.roughness = 0.85;
+        m.roughness = 0.84;
       }
+
+      // Guard against pitch-black untextured FBX/OBJ exports (color 0x000000 with no map/emissive)
+      if (
+        m.color &&
+        !m.map &&
+        (!m.emissive || m.emissive.getHex() === 0) &&
+        m.color.r < 0.01 &&
+        m.color.g < 0.01 &&
+        m.color.b < 0.01 &&
+        (m.metalness ?? 0) > 0.8
+      ) {
+        m.color.setHex(0x6e7884);
+        repairedMaterials++;
+      }
+
+      // Double-sided fallback for thin-walled OBJ/STL/PLY exports
+      if (!m.side) {
+        m.side = THREE.DoubleSide;
+      }
+
       m.needsUpdate = true;
     }
   });
@@ -85,23 +165,50 @@ export function prepareAndSettleGltf(
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.visible || !mesh.geometry) return;
+    if (!mesh.geometry.getAttribute('position')) return;
     mesh.geometry.computeBoundingBox();
-    if (!mesh.geometry.boundingBox) return;
+    if (!mesh.geometry.boundingBox || mesh.geometry.boundingBox.isEmpty()) return;
     meshBox.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
-    box.union(meshBox);
+    if (
+      Number.isFinite(meshBox.min.x) &&
+      Number.isFinite(meshBox.min.y) &&
+      Number.isFinite(meshBox.min.z) &&
+      Number.isFinite(meshBox.max.x) &&
+      Number.isFinite(meshBox.max.y) &&
+      Number.isFinite(meshBox.max.z)
+    ) {
+      box.union(meshBox);
+    }
   });
 
   if (box.isEmpty()) {
     box.setFromObject(root);
   }
 
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
+  const size = new THREE.Vector3(1, 1, 1);
+  const center = new THREE.Vector3(0, 0.5, 0);
+  if (!box.isEmpty()) {
+    box.getSize(size);
+    box.getCenter(center);
+  }
 
-  const originalHeight = size.y > 0.001 ? size.y : 1;
-  const baseScale = targetHeight / originalHeight;
+  // Handle centimeter/millimeter/giant/tiny exports smoothly.
+  // Pick height as the dominant vertical measure, falling back to max axis if flat.
+  const maxDim = Math.max(size.x, size.y, size.z);
+  const originalHeight = isFinitePositive(size.y)
+    ? size.y
+    : isFinitePositive(maxDim)
+    ? maxDim
+    : 1;
+  let baseScale = targetHeight / originalHeight;
+
+  // Guard extreme pathological aspect ratios so giant wings/floors don't vanish
+  if (isFinitePositive(maxDim) && maxDim * baseScale > targetHeight * 4.5) {
+    baseScale = (targetHeight * 4.5) / maxDim;
+  }
+  if (!Number.isFinite(baseScale) || baseScale <= 0) {
+    baseScale = 1;
+  }
 
   return {
     baseScale,
@@ -109,8 +216,18 @@ export function prepareAndSettleGltf(
     centerX: Number.isFinite(center.x) ? center.x : 0,
     centerZ: Number.isFinite(center.z) ? center.z : 0,
     originalHeight,
+    originalSize: [
+      Number.isFinite(size.x) ? Number(size.x.toFixed(3)) : 0,
+      Number.isFinite(size.y) ? Number(size.y.toFixed(3)) : 0,
+      Number.isFinite(size.z) ? Number(size.z.toFixed(3)) : 0,
+    ],
     meshCount,
+    vertexCount,
+    triangleCount,
+    materialCount: seenMats.size,
     texturedMaterials,
+    repairedNormals,
+    repairedMaterials,
   };
 }
 
@@ -125,8 +242,12 @@ export function applySettledGltfTransform(
   yOffset: number,
   yawOffsetDeg: number
 ) {
-  const s = info.baseScale * Math.max(0.2, Math.min(4, userScale));
-  const yawRad = (yawOffsetDeg * Math.PI) / 180;
+  const safeScale = Number.isFinite(userScale) ? userScale : 1;
+  const safeY = Number.isFinite(yOffset) ? yOffset : 0;
+  const safeYaw = Number.isFinite(yawOffsetDeg) ? yawOffsetDeg : 0;
+
+  const s = info.baseScale * Math.max(0.1, Math.min(5, safeScale));
+  const yawRad = (safeYaw * Math.PI) / 180;
   const cosY = Math.cos(yawRad);
   const sinY = Math.sin(yawRad);
 
@@ -138,5 +259,71 @@ export function applySettledGltfTransform(
   const cz = info.centerZ * s;
   model.position.x = -(cx * cosY + cz * sinY);
   model.position.z = -(-cx * sinY + cz * cosY);
-  model.position.y = -info.baseMinY * s + yOffset;
+  model.position.y = -info.baseMinY * s + safeY;
+}
+
+const TEXTURE_KEYS: Array<keyof THREE.MeshStandardMaterial> = [
+  'map',
+  'normalMap',
+  'roughnessMap',
+  'metalnessMap',
+  'emissiveMap',
+  'aoMap',
+  'alphaMap',
+  'bumpMap',
+  'displacementMap',
+  'envMap',
+];
+
+/**
+ * Thoroughly disposes all geometries, materials, and embedded textures under a 3D object
+ * to prevent WebGL memory leaks on mobile/Android devices when switching models.
+ */
+export function disposeObject3D(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry) {
+      geometries.add(mesh.geometry);
+    }
+    if (mesh.material) {
+      const list = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of list) {
+        if (!mat) continue;
+        materials.add(mat);
+        const rec = mat as unknown as Record<string, unknown>;
+        for (const key of TEXTURE_KEYS) {
+          const val = rec[key];
+          if (val instanceof THREE.Texture) {
+            textures.add(val);
+          }
+        }
+      }
+    }
+  });
+
+  textures.forEach((tex) => {
+    try {
+      tex.dispose();
+    } catch {
+      // ignore
+    }
+  });
+  materials.forEach((mat) => {
+    try {
+      mat.dispose();
+    } catch {
+      // ignore
+    }
+  });
+  geometries.forEach((geom) => {
+    try {
+      geom.dispose();
+    } catch {
+      // ignore
+    }
+  });
 }

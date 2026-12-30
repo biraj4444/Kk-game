@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Bomb,
   Car,
@@ -13,15 +13,34 @@ import {
   Package,
   Pause,
   RotateCw,
+  Send,
   Shield,
   Sun,
   Sunset,
+  Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
+import {
+  CoopChatMessage,
+  CoopPlayerInfo,
+  CoopRoomSummary,
+  fetchOpenCoopRooms,
+} from '../game/coopClient';
 import { HudSnapshot, WEAPON_ORDER, WeaponId, WEAPONS } from '../game/types';
 import { FreehandJoystick } from './FreehandJoystick';
 import { Minimap } from './Minimap';
+
+export interface HudCoopInfo {
+  status: 'connecting' | 'connected' | 'offline';
+  room: string;
+  playerName: string;
+  selfId: string | null;
+  onlinePlayers: CoopPlayerInfo[];
+  chat: CoopChatMessage[];
+  latencyMs: number;
+}
 
 interface GameHudProps {
   hud: HudSnapshot;
@@ -47,6 +66,9 @@ interface GameHudProps {
   onVehicleHandbrake: (active: boolean) => void;
   onVehicleHorn: () => void;
   onExitVehicle: () => void;
+  coopInfo?: HudCoopInfo;
+  onJoinCoopRoom?: (room: string, playerName: string) => void;
+  onSendCoopChat?: (text: string, kind?: 'chat' | 'ping') => void;
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
@@ -73,9 +95,41 @@ export const GameHud: React.FC<GameHudProps> = ({
   onVehicleHandbrake,
   onVehicleHorn,
   onExitVehicle,
+  coopInfo,
+  onJoinCoopRoom,
+  onSendCoopChat,
 }) => {
+  const [squadOpen, setSquadOpen] = useState(false);
+  const [roomDraft, setRoomDraft] = useState(coopInfo?.room ?? hud.coopRoom ?? 'sector-04');
+  const [nameDraft, setNameDraft] = useState(coopInfo?.playerName ?? 'Agent');
+  const [chatDraft, setChatDraft] = useState('');
+  const [openRooms, setOpenRooms] = useState<CoopRoomSummary[]>([]);
+
+  useEffect(() => {
+    if (!squadOpen) return;
+    setRoomDraft(coopInfo?.room ?? hud.coopRoom ?? 'sector-04');
+    setNameDraft(coopInfo?.playerName ?? 'Agent');
+    let active = true;
+    void fetchOpenCoopRooms().then((rooms) => {
+      if (active) setOpenRooms(rooms);
+    });
+    const timer = window.setInterval(() => {
+      void fetchOpenCoopRooms().then((rooms) => {
+        if (active) setOpenRooms(rooms);
+      });
+    }, 6000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [squadOpen, coopInfo?.room, coopInfo?.playerName, hud.coopRoom]);
+
   const activeW = WEAPONS[hud.weapon];
   const activeSight = hud.isAds && !hud.inVehicle ? activeW.sightType : null;
+  const coopStatus = coopInfo?.status ?? hud.coopStatus ?? 'offline';
+  const coopOnlineCount = coopInfo
+    ? coopInfo.onlinePlayers.length + (coopInfo.status === 'connected' ? 1 : 0)
+    : hud.coopOnlineCount ?? 0;
 
   const bearingDeg = Math.round((hud.objectiveBearing * 180) / Math.PI);
   const compassOffset = Math.max(-90, Math.min(90, bearingDeg));
@@ -340,8 +394,13 @@ export const GameHud: React.FC<GameHudProps> = ({
         {/* Compact Level, Coins & Protected Boxes strip */}
         <div className="flex items-center gap-1.5 text-[10px] font-bold">
           <span
-            className="rounded border border-sky-400/35 px-1.5 py-0.5 font-mono-num text-sky-200"
-            style={{ background: 'rgba(10, 14, 18, 0.72)' }}
+            title={hud.levelName ? `Level ${hud.level}: ${hud.levelName}` : `Level ${hud.level}`}
+            className={`rounded border px-1.5 py-0.5 font-mono-num ${
+              hud.level >= 2
+                ? 'border-red-400/55 text-red-200'
+                : 'border-sky-400/35 text-sky-200'
+            }`}
+            style={{ background: hud.level >= 2 ? 'rgba(32, 10, 12, 0.84)' : 'rgba(10, 14, 18, 0.72)' }}
           >
             L{hud.level}
           </span>
@@ -367,7 +426,212 @@ export const GameHud: React.FC<GameHudProps> = ({
               UNDERGROUND
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => setSquadOpen((v) => !v)}
+            className="pointer-events-auto flex items-center gap-1 rounded border border-cyan-400/40 px-1.5 py-0.5 font-mono-num text-cyan-200 hover:border-cyan-300"
+            style={{ background: 'rgba(8, 18, 26, 0.84)' }}
+            title="Online Co-op Squad"
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                coopStatus === 'connected'
+                  ? 'bg-emerald-400'
+                  : coopStatus === 'connecting'
+                    ? 'bg-amber-400'
+                    : 'bg-slate-500'
+              }`}
+            />
+            <Users className="h-3 w-3 text-cyan-300" />
+            <span>{coopStatus === 'connected' ? coopOnlineCount : 'OFF'}</span>
+          </button>
         </div>
+
+        {/* Toggleable Online Co-op Squad Room, Pings & Chat Drawer */}
+        {squadOpen && (
+          <div
+            className="pointer-events-auto mt-1 w-72 max-w-[calc(100vw-2rem)] space-y-2 rounded-lg border border-cyan-400/35 p-2.5 text-[11px] text-slate-100 shadow-xl"
+            style={{ background: 'rgba(8, 13, 20, 0.94)' }}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-1.5">
+              <div className="flex items-center gap-1.5 font-semibold text-cyan-200">
+                <Users className="h-3.5 w-3.5 text-cyan-300" />
+                <span>Squad Co-op</span>
+                <span className="font-mono-num text-[9px] text-slate-400">
+                  {coopStatus === 'connected'
+                    ? `${coopInfo?.latencyMs ?? 0}ms`
+                    : coopStatus}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSquadOpen(false)}
+                aria-label="Close squad panel"
+                className="rounded p-0.5 text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            {/* Room / Callsign Join */}
+            <form
+              className="grid grid-cols-2 gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                onJoinCoopRoom?.(roomDraft, nameDraft);
+              }}
+            >
+              <input
+                type="text"
+                value={nameDraft}
+                maxLength={20}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onKeyDown={(e) => e.stopPropagation()}
+                placeholder="Callsign"
+                className="rounded border border-white/15 bg-black/45 px-2 py-1 text-[10px] text-white outline-none focus:border-cyan-400"
+              />
+              <input
+                type="text"
+                value={roomDraft}
+                maxLength={24}
+                onChange={(e) => setRoomDraft(e.target.value)}
+                onKeyDown={(e) => e.stopPropagation()}
+                placeholder="Room code"
+                className="rounded border border-white/15 bg-black/45 px-2 py-1 font-mono-num text-[10px] text-white outline-none focus:border-cyan-400"
+              />
+              <button
+                type="submit"
+                className="col-span-2 rounded bg-cyan-500/85 px-2 py-1 text-[10px] font-bold text-[#041219] hover:bg-cyan-400"
+              >
+                Join / Switch Room
+              </button>
+            </form>
+
+            {/* Open Rooms Quick Join */}
+            {openRooms.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                  Active Rooms
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {openRooms.slice(0, 6).map((r) => (
+                    <button
+                      key={r.code}
+                      type="button"
+                      onClick={() => {
+                        setRoomDraft(r.code);
+                        onJoinCoopRoom?.(r.code, nameDraft);
+                      }}
+                      className={`rounded border px-1.5 py-0.5 font-mono-num text-[9px] ${
+                        r.code === (coopInfo?.room ?? hud.coopRoom)
+                          ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
+                          : 'border-white/15 bg-black/35 text-slate-300 hover:border-cyan-400/50'
+                      }`}
+                    >
+                      {r.code} ({r.playerCount}/{r.maxPlayers})
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Squad Players */}
+            <div className="max-h-24 space-y-1 overflow-y-auto border-t border-white/10 pt-1.5">
+              <div className="flex items-center justify-between text-[10px] text-slate-200">
+                <span className="truncate font-semibold">
+                  {coopInfo?.playerName ?? nameDraft} <span className="text-slate-400">(you)</span>
+                </span>
+                <span className="font-mono-num text-[9px] text-emerald-300">
+                  {hud.health}HP · {hud.activeAction ?? 'idle'}
+                </span>
+              </div>
+              {coopInfo?.onlinePlayers.map((p) => (
+                <div key={p.id} className="flex items-center justify-between gap-1 text-[10px]">
+                  <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: p.color }}
+                    />
+                    <span className="truncate text-slate-200">{p.name}</span>
+                  </span>
+                  <span className="shrink-0 font-mono-num text-[9px] text-slate-400">
+                    {p.hp}HP · {p.action} · {p.boxesCollected}B
+                  </span>
+                </div>
+              ))}
+              {(!coopInfo || coopInfo.onlinePlayers.length === 0) && (
+                <div className="text-[9px] text-slate-500">
+                  Share room code &ldquo;{coopInfo?.room ?? hud.coopRoom ?? 'sector-04'}&rdquo; so friends join this map.
+                </div>
+              )}
+            </div>
+
+            {/* Quick Pings */}
+            <div className="flex gap-1 border-t border-white/10 pt-1.5">
+              {['Regroup!', 'Box here!', 'Enemy!'].map((msg) => (
+                <button
+                  key={msg}
+                  type="button"
+                  onClick={() => onSendCoopChat?.(msg, 'ping')}
+                  className="flex-1 rounded border border-amber-400/35 bg-amber-500/15 py-0.5 text-[9px] font-semibold text-amber-200 hover:bg-amber-500/25"
+                >
+                  {msg}
+                </button>
+              ))}
+            </div>
+
+            {/* Compact Chat Feed & Input */}
+            <div className="space-y-1">
+              <div className="max-h-20 space-y-0.5 overflow-y-auto rounded bg-black/40 p-1.5 text-[9px]">
+                {coopInfo && coopInfo.chat.length > 0 ? (
+                  coopInfo.chat.slice(-10).map((m) => (
+                    <div key={m.id} className="leading-snug">
+                      <span
+                        className="font-semibold"
+                        style={{ color: m.kind === 'system' ? '#94a3b8' : m.color }}
+                      >
+                        {m.kind === 'system' ? 'SYS' : m.name}:
+                      </span>{' '}
+                      <span className={m.kind === 'ping' ? 'font-bold text-amber-200' : 'text-slate-200'}>
+                        {m.text}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <div className="text-slate-500">No squad messages yet.</div>
+                )}
+              </div>
+              <form
+                className="flex gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const msg = chatDraft.trim();
+                  if (!msg) return;
+                  onSendCoopChat?.(msg, 'chat');
+                  setChatDraft('');
+                }}
+              >
+                <input
+                  type="text"
+                  value={chatDraft}
+                  maxLength={140}
+                  onChange={(e) => setChatDraft(e.target.value)}
+                  onKeyDown={(e) => e.stopPropagation()}
+                  placeholder="Message squad..."
+                  className="min-w-0 flex-1 rounded border border-white/15 bg-black/45 px-2 py-1 text-[10px] text-white outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="submit"
+                  aria-label="Send squad message"
+                  className="flex items-center justify-center rounded bg-cyan-500/80 px-2 text-[#041219] hover:bg-cyan-400"
+                >
+                  <Send className="h-3 w-3" />
+                </button>
+              </form>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* TOP CENTER: Mission Objective Compass & Suspicion Meter */}

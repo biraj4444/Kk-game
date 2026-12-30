@@ -28,6 +28,8 @@ interface HomePageProps {
   timeOfDay: TimeOfDayPreset;
   bestScore: number;
   muted: boolean;
+  selectedLevel: number;
+  onSelectLevel: (level: number) => void;
   onGenderChange: (g: CharacterGender) => void;
   onDressChange: (d: DressCodeId) => void;
   onCameraModeChange: (c: CameraPerspective) => void;
@@ -47,6 +49,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   timeOfDay,
   bestScore,
   muted,
+  selectedLevel,
+  onSelectLevel,
   onGenderChange,
   onDressChange,
   onCameraModeChange,
@@ -128,16 +132,57 @@ export const HomePage: React.FC<HomePageProps> = ({
             </p>
           </div>
 
-          {/* Dedicated Page Buttons: Start, Assets, Admin Studio, Exit */}
-          <div className="grid max-w-md grid-cols-2 gap-3">
-            <button
-              type="button"
-              onClick={onStartGame}
-              className="col-span-2 flex items-center justify-center gap-2.5 rounded-xl bg-[#e28d34] px-6 py-3.5 font-display text-xl font-bold tracking-wider text-[#0c1014] transition-colors hover:bg-[#f0a04a]"
-            >
-              <Play className="h-5 w-5 fill-current" />
-              Start Game
-            </button>
+          {/* Dedicated Mission Level Selector + Action Buttons */}
+          <div className="max-w-md space-y-2.5">
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { level: 1, title: 'Level 1', name: 'Timberline Shadow' },
+                { level: 2, title: 'Level 2', name: 'Red Sector Lockdown' },
+              ].map((lv) => {
+                const active = selectedLevel === lv.level;
+                return (
+                  <button
+                    key={lv.level}
+                    type="button"
+                    onClick={() => onSelectLevel(lv.level)}
+                    className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? lv.level === 2
+                          ? 'border-red-400/80 bg-red-500/15 text-white'
+                          : 'border-amber-400/80 bg-amber-500/15 text-white'
+                        : 'border-white/12 bg-black/35 text-slate-300 hover:border-white/30'
+                    }`}
+                  >
+                    <div
+                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                        active
+                          ? lv.level === 2
+                            ? 'text-red-300'
+                            : 'text-amber-300'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      {lv.title}
+                    </div>
+                    <div className="truncate text-xs font-semibold">{lv.name}</div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={onStartGame}
+                className={`col-span-2 flex items-center justify-center gap-2.5 rounded-xl px-6 py-3.5 font-display text-xl font-bold tracking-wider transition-colors ${
+                  selectedLevel === 2
+                    ? 'bg-red-500 text-white hover:bg-red-400'
+                    : 'bg-[#e28d34] text-[#0c1014] hover:bg-[#f0a04a]'
+                }`}
+              >
+                <Play className="h-5 w-5 fill-current" />
+                {selectedLevel === 2 ? 'Deploy Level 2' : 'Start Game'}
+              </button>
 
             <button
               type="button"
@@ -165,6 +210,7 @@ export const HomePage: React.FC<HomePageProps> = ({
               <LogOut className="h-3.5 w-3.5" />
               Exit Game
             </button>
+          </div>
           </div>
 
           {/* Quick Day/Night & Camera View Controls */}
