@@ -41,14 +41,18 @@ import { disposeObject3D } from './game/gltfNormalize';
 import {
   ActionState,
   AnimationSettings,
+  CarColorId,
   CharacterGender,
   CustomModelRecord,
   DressCodeId,
   GraphicsOverrides,
+  GunSkinId,
   HudSnapshot,
   loadRecords,
+  loadStylePrefs,
   ModFileRecord,
   ModelDiagnosticsSummary,
+  saveStylePrefs,
   SharedAnimPackRecord,
   WEAPONS,
 } from './game/types';
@@ -132,6 +136,8 @@ const INITIAL_HUD: HudSnapshot = {
 function GameView({
   gender,
   dressCode,
+  carColor,
+  gunSkin,
   motionSettings,
   worldMood,
   balanceSettings,
@@ -146,6 +152,8 @@ function GameView({
 }: {
   gender: CharacterGender;
   dressCode: DressCodeId;
+  carColor: CarColorId;
+  gunSkin: GunSkinId;
   motionSettings: MotionSettings;
   worldMood: WorldMoodSettings;
   balanceSettings: BalanceSettings;
@@ -198,6 +206,8 @@ function GameView({
         engine = new UnderworldEngine(el, (snap) => setHud(snap));
         engineRef.current = engine;
         engine.setAppearance(gender, dressCode);
+        engine.applyCarColor(carColor);
+        engine.applyGunSkin(gunSkin);
         engine.applyMotionSettings(motionSettings);
         engine.applyWorldMood(worldMood);
         engine.applyBalanceSettings(balanceSettings);
@@ -319,8 +329,12 @@ function GameView({
           onVehicleGas={(a) => engineRef.current?.setVehicleThrottle(a)}
           onVehicleBrake={(a) => engineRef.current?.setVehicleBrake(a)}
           onVehicleHandbrake={(a) => engineRef.current?.setVehicleHandbrake(a)}
+          onVehicleSteer={(dir) => engineRef.current?.setVehicleSteer(dir)}
           onVehicleHorn={() => engineRef.current?.triggerHorn()}
           onExitVehicle={() => engineRef.current?.exitVehicle()}
+          onToggleVehicleFly={() => engineRef.current?.toggleVehicleFly()}
+          onVehicleClimb={(a) => engineRef.current?.setVehicleClimb(a)}
+          onVehicleDescend={(a) => engineRef.current?.setVehicleDescend(a)}
           coopInfo={coopInfo}
           onJoinCoopRoom={(room, playerName) => engineRef.current?.joinCoopRoom(room, playerName)}
           onSendCoopChat={(text, kind) => engineRef.current?.sendCoopChat(text, kind)}
@@ -355,6 +369,25 @@ export default function App() {
   // Shared persisted player & studio configuration
   const [gender, setGender] = useState<CharacterGender>('man');
   const [dressCode, setDressCode] = useState<DressCodeId>('tactical');
+  const [stylePrefs, setStylePrefs] = useState<{ carColor: CarColorId; gunSkin: GunSkinId }>(() =>
+    loadStylePrefs()
+  );
+  const carColor = stylePrefs.carColor;
+  const gunSkin = stylePrefs.gunSkin;
+  const handleCarColorChange = (nextColor: CarColorId) => {
+    setStylePrefs((prev) => {
+      const next = { ...prev, carColor: nextColor };
+      saveStylePrefs(next);
+      return next;
+    });
+  };
+  const handleGunSkinChange = (nextSkin: GunSkinId) => {
+    setStylePrefs((prev) => {
+      const next = { ...prev, gunSkin: nextSkin };
+      saveStylePrefs(next);
+      return next;
+    });
+  };
   const [muted, setMuted] = useState(false);
   const [bestScore, setBestScore] = useState(() => loadRecords().bestScore);
   const [motionSettings, setMotionSettings] = useState<MotionSettings>(() => loadMotionSettings());
@@ -657,6 +690,8 @@ export default function App() {
         <HomePage
         gender={gender}
         dressCode={dressCode}
+        carColor={carColor}
+        gunSkin={gunSkin}
         activeCustomHero={activeCustomHero}
         cameraMode={motionSettings.cameraMode}
         timeOfDay={worldMood.timeOfDay}
@@ -666,6 +701,8 @@ export default function App() {
         onSelectLevel={setSelectedLevel}
         onGenderChange={setGender}
         onDressChange={setDressCode}
+        onCarColorChange={handleCarColorChange}
+        onGunSkinChange={handleGunSkinChange}
         onCameraModeChange={(cameraMode: CameraPerspective) =>
           handleMotionChange({ ...motionSettings, cameraMode })
         }
@@ -690,6 +727,8 @@ export default function App() {
       <AssetsPage
         gender={gender}
         dressCode={dressCode}
+        carColor={carColor}
+        gunSkin={gunSkin}
         timeOfDay={worldMood.timeOfDay}
         customModels={customModels}
         activeHeroModelId={activeHeroModelId}
@@ -697,6 +736,8 @@ export default function App() {
         animPacks={animPacks}
         onGenderChange={setGender}
         onDressChange={setDressCode}
+        onCarColorChange={handleCarColorChange}
+        onGunSkinChange={handleGunSkinChange}
         onUploadHeroModel={handleUploadHeroModel}
         onSelectHeroModel={handleSelectHeroModel}
         onDeleteHeroModel={handleDeleteHeroModel}
@@ -746,6 +787,8 @@ export default function App() {
     <GameView
       gender={gender}
       dressCode={dressCode}
+      carColor={carColor}
+      gunSkin={gunSkin}
       motionSettings={motionSettings}
       worldMood={worldMood}
       balanceSettings={balanceSettings}

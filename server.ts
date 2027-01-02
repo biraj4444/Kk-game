@@ -96,7 +96,7 @@ const ALLOWED_ACTIONS = new Set([
 ]);
 const ALLOWED_WEAPONS = new Set(['pistol', 'rifle', 'shotgun', 'sniper']);
 const ALLOWED_GENDERS = new Set(['man', 'woman']);
-const ALLOWED_DRESS = new Set(['tactical', 'urban', 'ranger', 'formal']);
+const ALLOWED_DRESS = new Set(['tactical', 'urban', 'ranger', 'formal', 'cyber', 'crimson', 'arctic', 'desert']);
 const SQUAD_COLORS = ['#38bdf8', '#34d399', '#fbbf24', '#c084fc', '#fb7185', '#22d3ee', '#a3e635', '#f97316'];
 
 interface CoopPlayerState {
@@ -104,7 +104,7 @@ interface CoopPlayerState {
   name: string;
   color: string;
   gender: 'man' | 'woman';
-  dressCode: 'tactical' | 'urban' | 'ranger' | 'formal';
+  dressCode: 'tactical' | 'urban' | 'ranger' | 'formal' | 'cyber' | 'crimson' | 'arctic' | 'desert';
   x: number;
   y: number;
   z: number;
@@ -460,7 +460,7 @@ async function start() {
         const color = SQUAD_COLORS[room.players.size % SQUAD_COLORS.length];
         const gender = ALLOWED_GENDERS.has(String(msg.gender)) ? (String(msg.gender) as 'man' | 'woman') : 'man';
         const dressCode = ALLOWED_DRESS.has(String(msg.dressCode))
-          ? (String(msg.dressCode) as 'tactical' | 'urban' | 'ranger' | 'formal')
+          ? (String(msg.dressCode) as CoopPlayerState['dressCode'])
           : 'tactical';
         const requestedLevel = clampNum(msg.level, 1, 99, room.level);
         if (room.players.size === 0) {
@@ -540,7 +540,7 @@ async function start() {
           self.gender = msg.gender as 'man' | 'woman';
         }
         if (typeof msg.dressCode === 'string' && ALLOWED_DRESS.has(msg.dressCode)) {
-          self.dressCode = msg.dressCode as 'tactical' | 'urban' | 'ranger' | 'formal';
+          self.dressCode = msg.dressCode as CoopPlayerState['dressCode'];
         }
         self.inVehicle = Boolean(msg.inVehicle);
         self.hp = clampNum(msg.hp, 0, 100, self.hp);

@@ -14,15 +14,21 @@ import {
 import { MiniPreview3D } from '../components/MiniPreview3D';
 import { CameraPerspective, TimeOfDayPreset } from '../game/gameConfig';
 import {
+  CAR_COLOR_LIST,
+  CarColorId,
   CharacterGender,
   CustomModelRecord,
   DRESS_CODE_LIST,
   DressCodeId,
+  GUN_SKIN_LIST,
+  GunSkinId,
 } from '../game/types';
 
 interface HomePageProps {
   gender: CharacterGender;
   dressCode: DressCodeId;
+  carColor: CarColorId;
+  gunSkin: GunSkinId;
   activeCustomHero: CustomModelRecord | null;
   cameraMode: CameraPerspective;
   timeOfDay: TimeOfDayPreset;
@@ -32,6 +38,8 @@ interface HomePageProps {
   onSelectLevel: (level: number) => void;
   onGenderChange: (g: CharacterGender) => void;
   onDressChange: (d: DressCodeId) => void;
+  onCarColorChange: (c: CarColorId) => void;
+  onGunSkinChange: (s: GunSkinId) => void;
   onCameraModeChange: (c: CameraPerspective) => void;
   onTimeOfDayChange: (t: TimeOfDayPreset) => void;
   onToggleMute: () => void;
@@ -44,6 +52,8 @@ interface HomePageProps {
 export const HomePage: React.FC<HomePageProps> = ({
   gender,
   dressCode,
+  carColor,
+  gunSkin,
   activeCustomHero,
   cameraMode,
   timeOfDay,
@@ -53,6 +63,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   onSelectLevel,
   onGenderChange,
   onDressChange,
+  onCarColorChange,
+  onGunSkinChange,
   onCameraModeChange,
   onTimeOfDayChange,
   onToggleMute,
@@ -293,28 +305,83 @@ export const HomePage: React.FC<HomePageProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
             {DRESS_CODE_LIST.map((dc) => (
               <button
                 key={dc.id}
                 type="button"
                 onClick={() => onDressChange(dc.id)}
-                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-medium transition-colors ${
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors ${
                   dressCode === dc.id
                     ? 'border-amber-400/80 bg-amber-500/15 text-white'
                     : 'border-white/10 bg-white/[0.02] text-slate-300 hover:border-white/25'
                 }`}
               >
-                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: dc.swatch }} />
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: dc.swatch }} />
                 <span className="truncate">{dc.label.split(' ')[0]}</span>
               </button>
             ))}
+          </div>
+
+          {/* Car Colour & Gun Skin Swatches */}
+          <div className="grid grid-cols-1 gap-2 border-t border-white/10 pt-2.5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Car Colour</span>
+                <span className="text-sky-300">
+                  {CAR_COLOR_LIST.find((c) => c.id === carColor)?.label}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {CAR_COLOR_LIST.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    title={c.label}
+                    aria-label={`Car colour ${c.label}`}
+                    onClick={() => onCarColorChange(c.id)}
+                    className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                      carColor === c.id
+                        ? 'scale-110 border-amber-300 ring-2 ring-amber-400/35'
+                        : 'border-white/25 hover:scale-105'
+                    }`}
+                    style={{ backgroundColor: c.swatch }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>Gun Skin</span>
+                <span className="text-amber-300">
+                  {GUN_SKIN_LIST.find((g) => g.id === gunSkin)?.label}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {GUN_SKIN_LIST.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    title={g.label}
+                    aria-label={`Gun skin ${g.label}`}
+                    onClick={() => onGunSkinChange(g.id)}
+                    className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                      gunSkin === g.id
+                        ? 'scale-110 border-amber-300 ring-2 ring-amber-400/35'
+                        : 'border-white/25 hover:scale-105'
+                    }`}
+                    style={{ backgroundColor: g.swatch }}
+                  />
+                ))}
+              </div>
+            </div>
           </div>
         </section>
       </main>
 
       <footer className="relative z-10 px-6 pb-5 text-xs text-slate-500 md:px-10">
-        WASD / Joystick Move · Mouse / Drag Aim · V Toggle FPP/TPP · N Day/Night · C Stealth · F Door / Takedown · 1–4 Guns
+        WASD / Joystick Move · F / E Drive Car &amp; Door · W/S or GAS/BRK Drive · B Fly Car · Space / Shift Climb &amp; Descend · V FPP/TPP · N Day/Night · 1–4 Guns
       </footer>
     </div>
   );

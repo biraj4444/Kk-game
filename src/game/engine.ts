@@ -45,14 +45,19 @@ import { createProceduralTextures, ProceduralTexturePack } from './textures';
 import {
   ActionState,
   AnimationSettings,
+  CAR_COLOR_LIST,
+  CarColorId,
   CharacterGender,
   CustomModelRecord,
   DEFAULT_GRAPHICS_OVERRIDES,
   DressCodeId,
   GameMode,
   GraphicsOverrides,
+  GUN_SKIN_LIST,
+  GunSkinId,
   HudSnapshot,
   loadRecords,
+  loadStylePrefs,
   MinimapEntity,
   MissionPhase,
   ModFileRecord,
@@ -320,6 +325,14 @@ export class UnderworldEngine {
   private vehGasHeld = false;
   private vehBrakeHeld = false;
   private vehHandbrakeHeld = false;
+  private vehSteerDir = 0;
+  private vehicleFlying = false;
+  private vehFlyUpHeld = false;
+  private vehFlyDownHeld = false;
+  private vehVerticalVel = 0;
+  private vehThrusterPhase = 0;
+  private carColor: CarColorId = loadStylePrefs().carColor;
+  private gunSkin: GunSkinId = loadStylePrefs().gunSkin;
   private vehCamYawOffset = 0;
   private headlightSpot: THREE.SpotLight | null = null;
   private rainPoints: THREE.Points | null = null;
@@ -503,6 +516,7 @@ export class UnderworldEngine {
     this.world = buildWorld(this.textures, this.isSoftwareGl, this.isMobileTier);
     this.scene.add(this.world.group);
     for (const v of this.world.vehicles) this.vehicleColliderSet.add(v.collider);
+    this.applyCarColor(this.carColor);
     this.baseColliderCount = this.world.colliders.length;
     this.levelPropsGroup.name = 'level_dynamic_props';
     this.scene.add(this.levelPropsGroup);
@@ -737,10 +751,72 @@ export class UnderworldEngine {
     this.heroRig.root.rotation.y = this.heroFacingYaw;
     this.scene.add(this.heroRig.root);
     this.syncHeroWeaponVisibility();
+    this.applyGunSkin(this.gunSkin);
     // Re-attach custom GLB hero wrapper if active
     if (this.customHeroWrapper) {
       this.attachCustomHeroVisibility(true);
       this.heroRig.root.add(this.customHeroWrapper);
+    }
+  }
+
+  public applyCarColor(id: CarColorId) {
+    this.carColor = id;
+    const spec = CAR_COLOR_LIST.find((c) => c.id === id) ?? CAR_COLOR_LIST[0];
+    if (!this.world) return;
+    for (const v of this.world.vehicles) {
+      if (spec.hex === null) {
+        v.bodyMat.color.setHex(v.originalBodyColor);
+        v.bodyMat.metalness = 0.82;
+        v.bodyMat.roughness = 0.2;
+      } else {
+        v.bodyMat.color.setHex(spec.hex);
+        v.bodyMat.metalness = spec.metalness ?? 0.82;
+        v.bodyMat.roughness = spec.roughness ?? 0.2;
+      }
+      v.bodyMat.needsUpdate = true;
+    }
+  }
+
+  public applyGunSkin(id: GunSkinId) {
+    this.gunSkin = id;
+    const spec = GUN_SKIN_LIST.find((g) => g.id === id) ?? GUN_SKIN_LIST[0];
+    if (!this.heroRig) return;
+    for (const wid of WEAPON_ORDER) {
+      const grp = this.heroRig.weaponMeshes[wid];
+      if (!grp) continue;
+      grp.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!(m instanceof THREE.MeshStandardMaterial)) continue;
+          if (m.userData.__origColor === undefined) {
+            m.userData.__origColor = m.color.getHex();
+            m.userData.__origMetal = m.metalness;
+            m.userData.__origRough = m.roughness;
+            m.userData.__origEmissive = m.emissive.getHex();
+            m.userData.__origEmissiveInt = m.emissiveIntensity;
+          }
+          if (spec.color === null) {
+            m.color.setHex(m.userData.__origColor as number);
+            m.metalness = m.userData.__origMetal as number;
+            m.roughness = m.userData.__origRough as number;
+            m.emissive.setHex(m.userData.__origEmissive as number);
+            m.emissiveIntensity = m.userData.__origEmissiveInt as number;
+          } else {
+            m.color.setHex(spec.color);
+            m.metalness = spec.metalness ?? 0.72;
+            m.roughness = spec.roughness ?? 0.28;
+            if (spec.emissive !== undefined) {
+              m.emissive.setHex(spec.emissive);
+              m.emissiveIntensity = spec.emissiveIntensity ?? 0.4;
+            } else {
+              m.emissive.setHex(0x000000);
+              m.emissiveIntensity = 0;
+            }
+          }
+          m.needsUpdate = true;
+        }
+      });
     }
   }
 
@@ -1508,6 +1584,33 @@ export class UnderworldEngine {
     this.vehHandbrakeHeld = active;
   }
 
+  public setVehicleSteer(dir: -1 | 0 | 1) {
+    this.vehSteerDir = dir;
+  }
+
+  public toggleVehicleFly() {
+    this.audio.unlock();
+    if (!this.activeVehicle) return;
+    this.vehicleFlying = !this.vehicleFlying;
+    const car = this.activeVehicle;
+    for (const th of car.thrusters) th.visible = this.vehicleFlying;
+    if (this.vehicleFlying) {
+      this.vehVerticalVel = Math.max(this.vehVerticalVel, 6.5);
+    } else {
+      this.vehFlyUpHeld = false;
+      this.vehFlyDownHeld = false;
+    }
+    this.pushHud();
+  }
+
+  public setVehicleClimb(active: boolean) {
+    this.vehFlyUpHeld = active;
+  }
+
+  public setVehicleDescend(active: boolean) {
+    this.vehFlyDownHeld = active;
+  }
+
   public triggerHorn() {
     this.audio.unlock();
     if (this.activeVehicle) this.audio.playHorn();
@@ -1518,11 +1621,23 @@ export class UnderworldEngine {
     if (!car) return;
     car.occupied = false;
     car.speed = 0;
+    this.vehicleFlying = false;
+    this.vehFlyUpHeld = false;
+    this.vehFlyDownHeld = false;
+    this.vehVerticalVel = 0;
+    for (const th of car.thrusters) th.visible = false;
+    const groundY = this.world.walkableHeightAt(car.pos.x, car.pos.z, car.pos.y);
+    if (car.pos.y > groundY) {
+      car.pos.y = groundY;
+      car.root.position.y = groundY;
+      car.bodyGroup.rotation.set(0, 0, 0);
+    }
     this.syncVehicleCollider(car);
     this.activeVehicle = null;
     this.vehGasHeld = false;
     this.vehBrakeHeld = false;
     this.vehHandbrakeHeld = false;
+    this.vehSteerDir = 0;
     this.audio.stopEngine();
     this.audio.playCarDoor();
     for (const cone of car.headlightCones) cone.visible = false;
@@ -1531,19 +1646,27 @@ export class UnderworldEngine {
       this.headlightSpot.visible = false;
     }
 
-    // Place player cleanly beside driver door
+    // Place player beside the clearest side of the car (driver left first, else passenger right)
     const sideX = -Math.cos(car.yaw);
     const sideZ = Math.sin(car.yaw);
-    const exitX = car.pos.x + sideX * (car.halfWidth + 1.15);
-    const exitZ = car.pos.z + sideZ * (car.halfWidth + 1.15);
-    const exitY = this.world.walkableHeightAt(exitX, exitZ, car.pos.y);
-    this.heroPos.set(exitX, exitY, exitZ);
-    this.resolveCircleColliders(exitX, exitZ, 0.44, this.heroPos, exitY);
+    const dist = car.halfWidth + 1.25;
+    const leftX = car.pos.x + sideX * dist;
+    const leftZ = car.pos.z + sideZ * dist;
+    const leftY = this.world.walkableHeightAt(leftX, leftZ, car.pos.y);
+    this.heroPos.set(leftX, leftY, leftZ);
+    this.resolveCircleColliders(leftX, leftZ, 0.44, this.heroPos, leftY, car.collider);
+    const leftMoved = Math.hypot(this.heroPos.x - leftX, this.heroPos.z - leftZ);
+    if (leftMoved > 0.6) {
+      const rightX = car.pos.x - sideX * dist;
+      const rightZ = car.pos.z - sideZ * dist;
+      const rightY = this.world.walkableHeightAt(rightX, rightZ, car.pos.y);
+      this.heroPos.set(rightX, rightY, rightZ);
+      this.resolveCircleColliders(rightX, rightZ, 0.44, this.heroPos, rightY, car.collider);
+    }
     this.heroVel.set(0, 0, 0);
     this.heroYaw = car.yaw + Math.PI;
     this.heroFacingYaw = this.heroYaw;
     this.heroRig.root.visible = this.motionSettings.cameraMode !== 'fpp';
-    this.showBanner(`Exited ${car.name}`, 1.4);
     this.pushHud();
   }
 
@@ -1551,17 +1674,23 @@ export class UnderworldEngine {
     if (this.activeVehicle) return;
     this.activeVehicle = car;
     car.occupied = true;
+    this.vehicleFlying = false;
+    this.vehFlyUpHeld = false;
+    this.vehFlyDownHeld = false;
+    this.vehVerticalVel = 0;
     this.isAds = false;
     this.fireTriggerHeld = false;
     this.reloading = false;
     this.isCrouching = false;
     this.vehCamYawOffset = 0;
+    this.bannerText = null;
+    this.bannerTimer = 0;
     this.heroRig.root.visible = false;
     this.audio.playCarDoor();
     this.audio.startEngine();
     for (const cone of car.headlightCones) cone.visible = true;
+    for (const th of car.thrusters) th.visible = false;
     if (this.headlightSpot) this.headlightSpot.visible = true;
-    this.showBanner(`Driving ${car.name} — W/S drive · A/D steer · Space drift · F exit`, 3.2);
     this.pushHud();
   }
 
@@ -1596,10 +1725,10 @@ export class UnderworldEngine {
       }
     }
 
-    // 2. Check nearby drivable vehicles
+    // 2. Check nearby drivable vehicles (generous 5.4m reach from door, hood, or trunk)
     for (const v of this.world.vehicles) {
       const dy = Math.abs(v.pos.y - this.heroPos.y);
-      if (dy < 2.2 && Math.hypot(v.pos.x - this.heroPos.x, v.pos.z - this.heroPos.z) < 4.2) {
+      if (dy < 2.6 && Math.hypot(v.pos.x - this.heroPos.x, v.pos.z - this.heroPos.z) < 5.4) {
         this.enterVehicle(v);
         return;
       }
@@ -1686,14 +1815,20 @@ export class UnderworldEngine {
     if (this.activeVehicle) {
       this.activeVehicle.occupied = false;
       this.activeVehicle.speed = 0;
+      for (const th of this.activeVehicle.thrusters) th.visible = false;
       this.syncVehicleCollider(this.activeVehicle);
       for (const cone of this.activeVehicle.headlightCones) cone.visible = false;
       this.activeVehicle = null;
       this.audio.stopEngine();
     }
+    this.vehicleFlying = false;
+    this.vehFlyUpHeld = false;
+    this.vehFlyDownHeld = false;
+    this.vehVerticalVel = 0;
     this.vehGasHeld = false;
     this.vehBrakeHeld = false;
     this.vehHandbrakeHeld = false;
+    this.vehSteerDir = 0;
     if (this.headlightSpot) {
       this.headlightSpot.intensity = 0;
       this.headlightSpot.visible = false;
@@ -1799,6 +1934,7 @@ export class UnderworldEngine {
     if (e.code === 'KeyC' && !this.activeVehicle) this.toggleCrouch();
     if (e.code === 'KeyR' && !this.activeVehicle) this.triggerReload();
     if (e.code === 'KeyF' || e.code === 'KeyE') this.triggerInteractOrMelee();
+    if (e.code === 'KeyB' && this.activeVehicle) this.toggleVehicleFly();
     if (e.code === 'KeyH') {
       if (this.activeVehicle) this.triggerHorn();
       else this.useMedkit();
@@ -1919,6 +2055,7 @@ export class UnderworldEngine {
     this.vehGasHeld = false;
     this.vehBrakeHeld = false;
     this.vehHandbrakeHeld = false;
+    this.vehSteerDir = 0;
   }
 
   public addLookDelta(dx: number, dy: number) {
@@ -2300,37 +2437,47 @@ export class UnderworldEngine {
 
     const kbFwd = (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
     const touchThrottle = (this.vehGasHeld ? 1 : 0) - (this.vehBrakeHeld ? 1 : 0);
-    const joyThrottle = Math.abs(this.joyY) > 0.18 ? this.joyY : 0;
+    const joyThrottle = Math.abs(this.joyY) > 0.14 ? this.joyY : 0;
     const throttle = THREE.MathUtils.clamp(kbFwd !== 0 ? kbFwd : touchThrottle !== 0 ? touchThrottle : joyThrottle, -1, 1);
 
     const kbSteer = (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0) - (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0);
-    const steerInput = THREE.MathUtils.clamp(kbSteer !== 0 ? kbSteer : -this.joyX, -1, 1);
-    const handbrake = this.vehHandbrakeHeld || this.keys.has('Space');
+    // vehSteerDir: -1 = left pedal (positive yaw), +1 = right pedal (negative yaw)
+    const pedalSteer = -this.vehSteerDir;
+    const steerInput = THREE.MathUtils.clamp(
+      kbSteer !== 0 ? kbSteer : pedalSteer !== 0 ? pedalSteer : -this.joyX,
+      -1,
+      1
+    );
+    const handbrake = !this.vehicleFlying && (this.vehHandbrakeHeld || this.keys.has('Space'));
+    const maxAllowedSpeed = this.vehicleFlying ? car.maxSpeed * 1.32 : car.maxSpeed;
+    const accelForce = this.vehicleFlying ? car.accel * 1.28 : car.accel;
 
     const prevSpeed = car.speed;
     if (throttle > 0.05) {
-      car.speed += car.accel * throttle * dt;
+      car.speed += accelForce * throttle * dt;
     } else if (throttle < -0.05) {
       if (car.speed > 1.2) {
-        car.speed -= car.accel * 1.9 * dt; // crisp braking
+        car.speed -= accelForce * 1.9 * dt; // crisp braking
       } else {
-        car.speed += car.accel * 0.65 * throttle * dt; // reverse gear
+        car.speed += accelForce * 0.65 * throttle * dt; // reverse gear
       }
     } else {
-      const drag = Math.exp(-2.4 * dt);
+      const drag = Math.exp((this.vehicleFlying ? -1.4 : -2.4) * dt);
       car.speed *= drag;
       if (Math.abs(car.speed) < 0.08) car.speed = 0;
     }
     if (handbrake) {
       car.speed *= Math.exp(-4.5 * dt);
     }
-    car.speed = THREE.MathUtils.clamp(car.speed, -10.5, car.maxSpeed);
+    car.speed = THREE.MathUtils.clamp(car.speed, -12, maxAllowedSpeed);
 
-    // Responsive speed-sensitive steering (extra slip angle while drifting!)
+    // Responsive speed-sensitive steering (extra slip angle while drifting, smooth hover turning in Fly Mode!)
     const targetSteer = steerInput * 0.56;
     car.steerAngle = THREE.MathUtils.damp(car.steerAngle, targetSteer, 11, dt);
-    const speedFactor = THREE.MathUtils.clamp(Math.abs(car.speed) / 7.5, 0, 1);
-    const turnDir = car.speed >= 0 ? 1 : -1;
+    const speedFactor = this.vehicleFlying
+      ? 0.85
+      : THREE.MathUtils.clamp(Math.abs(car.speed) / 7.5, 0, 1);
+    const turnDir = car.speed >= -0.2 ? 1 : -1;
     const driftBoost = handbrake && Math.abs(car.speed) > 6 ? 1.55 : 1.0;
     car.yaw += car.steerAngle * 2.55 * speedFactor * turnDir * driftBoost * dt;
 
@@ -2360,18 +2507,58 @@ export class UnderworldEngine {
       car.speed *= 0.5;
     }
 
-    // Multi-level height & slope pitch (drives smoothly down ramp into Underground Bunker!)
+    // Multi-level height & Flying Car Physics!
     const prevY = car.pos.y;
-    const nextY = this.getWalkableHeightAt(car.pos.x, car.pos.z, prevY);
-    car.pos.y = THREE.MathUtils.damp(prevY, nextY, 16, dt);
-    const aheadY = this.getWalkableHeightAt(car.pos.x + fwdX * 1.6, car.pos.z + fwdZ * 1.6, car.pos.y);
-    const backY = this.getWalkableHeightAt(car.pos.x - fwdX * 1.6, car.pos.z - fwdZ * 1.6, car.pos.y);
-    const terrainPitch = THREE.MathUtils.clamp(-Math.atan2(aheadY - backY, 3.2), -0.35, 0.35);
+    const groundY = this.getWalkableHeightAt(car.pos.x, car.pos.z, prevY);
+    if (this.vehicleFlying) {
+      const climb = (this.vehFlyUpHeld || this.keys.has('Space') ? 1 : 0)
+        - (this.vehFlyDownHeld || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? 1 : 0);
+      const targetVy = climb !== 0 ? climb * 14 : 0;
+      this.vehVerticalVel = THREE.MathUtils.damp(this.vehVerticalVel, targetVy, 6.5, dt);
+      const hoverMin = groundY + 2.2;
+      const hoverMax = groundY + 52;
+      let ny = prevY + this.vehVerticalVel * dt;
+      if (ny < hoverMin) {
+        ny = THREE.MathUtils.damp(ny, hoverMin, 10, dt);
+        if (this.vehVerticalVel < 0) this.vehVerticalVel = 0;
+      }
+      if (ny > hoverMax) {
+        ny = hoverMax;
+        if (this.vehVerticalVel > 0) this.vehVerticalVel = 0;
+      }
+      this.vehThrusterPhase += dt * 14;
+      const hoverBob = Math.sin(this.vehThrusterPhase * 0.25) * 0.08;
+      car.pos.y = ny + hoverBob * dt;
+      const thScale = 0.88 + Math.sin(this.vehThrusterPhase) * 0.16 + Math.abs(climb) * 0.4;
+      for (const th of car.thrusters) {
+        th.visible = true;
+        th.scale.set(1, thScale, 1);
+      }
+    } else if (prevY > groundY + 0.12) {
+      // Gentle glide back down to ground after turning Fly Mode off
+      this.vehVerticalVel -= 18 * dt;
+      car.pos.y = Math.max(groundY, prevY + this.vehVerticalVel * dt);
+      if (car.pos.y <= groundY + 0.02) {
+        car.pos.y = groundY;
+        this.vehVerticalVel = 0;
+        for (const th of car.thrusters) th.visible = false;
+      }
+    } else {
+      car.pos.y = THREE.MathUtils.damp(prevY, groundY, 16, dt);
+      this.vehVerticalVel = 0;
+    }
 
-    // Body suspension squat / dive / corner roll
+    const aheadY = this.getWalkableHeightAt(car.pos.x + fwdX * 1.6, car.pos.z + fwdZ * 1.6, groundY);
+    const backY = this.getWalkableHeightAt(car.pos.x - fwdX * 1.6, car.pos.z - fwdZ * 1.6, groundY);
+    const terrainPitch = this.vehicleFlying
+      ? THREE.MathUtils.clamp(-this.vehVerticalVel * 0.024, -0.32, 0.32)
+      : THREE.MathUtils.clamp(-Math.atan2(aheadY - backY, 3.2), -0.35, 0.35);
+
+    // Body suspension squat / dive / aero banking roll
     const accelG = THREE.MathUtils.clamp((car.speed - prevSpeed) / Math.max(0.008, dt), -25, 25);
+    const rollScale = this.vehicleFlying ? 0.34 : 0.095;
     car.bodyGroup.rotation.x = THREE.MathUtils.damp(car.bodyGroup.rotation.x, terrainPitch - accelG * 0.0022, 10, dt);
-    car.bodyGroup.rotation.z = THREE.MathUtils.damp(car.bodyGroup.rotation.z, -car.steerAngle * speedFactor * 0.095, 9, dt);
+    car.bodyGroup.rotation.z = THREE.MathUtils.damp(car.bodyGroup.rotation.z, -car.steerAngle * speedFactor * rollScale, 9, dt);
 
     car.root.position.copy(car.pos);
     car.root.rotation.y = car.yaw;
@@ -2515,7 +2702,9 @@ export class UnderworldEngine {
           const idx = bucket[bi];
           if (this.colliderStamp[idx] === stamp) continue;
           this.colliderStamp[idx] = stamp;
-          this.resolveSingleCollider(_colOut.x, _colOut.z, radius, worldList[idx], _colOut, ey);
+          const c = worldList[idx];
+          if (c === skipCollider) continue;
+          this.resolveSingleCollider(_colOut.x, _colOut.z, radius, c, _colOut, ey);
         }
       }
     }
@@ -3559,11 +3748,9 @@ export class UnderworldEngine {
     while (bearing > Math.PI) bearing -= Math.PI * 2;
     while (bearing < -Math.PI) bearing += Math.PI * 2;
 
-    // Context prompt (vehicle / box / door / takedown)
+    // Context prompt (vehicle / box / door / takedown) — hidden while driving so front view stays 100% clear!
     let promptText: string | null = null;
-    if (this.activeVehicle) {
-      promptText = `[F] Exit ${this.activeVehicle.name}`;
-    } else {
+    if (!this.activeVehicle) {
       for (const bx of this.boxes) {
         if (!bx.collected && bx.pos.distanceToSquared(this.heroPos) < 9.0) {
           promptText = `[F] Collect ${bx.label}`;
@@ -3572,7 +3759,7 @@ export class UnderworldEngine {
       }
       if (!promptText) {
         for (const v of this.world.vehicles) {
-          if (Math.abs(v.pos.y - this.heroPos.y) < 2.2 && Math.hypot(v.pos.x - this.heroPos.x, v.pos.z - this.heroPos.z) < 4.2) {
+          if (Math.abs(v.pos.y - this.heroPos.y) < 2.6 && Math.hypot(v.pos.x - this.heroPos.x, v.pos.z - this.heroPos.z) < 5.4) {
             promptText = `[F] Drive ${v.name}`;
             break;
           }
@@ -3696,6 +3883,20 @@ export class UnderworldEngine {
       inVehicle: this.activeVehicle !== null,
       vehicleSpeedKmh: this.activeVehicle ? Math.round(Math.abs(this.activeVehicle.speed) * 3.6) : 0,
       vehicleName: this.activeVehicle ? this.activeVehicle.name : null,
+      vehicleFlying: this.activeVehicle !== null && this.vehicleFlying,
+      vehicleAltitude: this.activeVehicle
+        ? Math.max(
+            0,
+            Math.round(
+              this.activeVehicle.pos.y -
+                this.getWalkableHeightAt(
+                  this.activeVehicle.pos.x,
+                  this.activeVehicle.pos.z,
+                  this.activeVehicle.pos.y
+                )
+            )
+          )
+        : 0,
       isUnderground: zone.underground,
       activeAction: this.currentHeroAction,
       coopStatus: this.coopStatus,

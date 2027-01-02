@@ -51,6 +51,9 @@ export interface DrivableVehicle {
   frontPivots: THREE.Group[];
   brakeMats: THREE.MeshStandardMaterial[];
   headlightCones: THREE.Mesh[];
+  bodyMat: THREE.MeshStandardMaterial;
+  originalBodyColor: number;
+  thrusters: THREE.Mesh[];
   pos: THREE.Vector3;
   yaw: number;
   speed: number;
@@ -1551,6 +1554,33 @@ export function buildWorld(
     grille.position.set(0, 0.54, len / 2 + 0.04);
     bodyGroup.add(grille);
 
+    // 4 Glowing anti-gravity hover thruster cones for Fly Mode (hidden on ground!)
+    const thrusters: THREE.Mesh[] = [];
+    const thrusterGeo = new THREE.ConeGeometry(0.34, 0.95, 12, 1, true);
+    const thrusterMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const tx = width * 0.42;
+    const tz = len * 0.34;
+    for (const [hx, hz] of [
+      [-tx, tz],
+      [tx, tz],
+      [-tx, -tz],
+      [tx, -tz],
+    ]) {
+      const th = new THREE.Mesh(thrusterGeo, thrusterMat);
+      th.position.set(hx, -0.22, hz);
+      th.rotation.x = Math.PI; // cone points down!
+      th.visible = false;
+      bodyGroup.add(th);
+      thrusters.push(th);
+    }
+
     const startY = spawnY !== undefined ? spawnY : groundHeightAt(cx, cz);
     car.position.set(cx, startY, cz);
     car.rotation.y = rotY;
@@ -1579,6 +1609,9 @@ export function buildWorld(
       frontPivots,
       brakeMats: [brakeMat],
       headlightCones,
+      bodyMat,
+      originalBodyColor: bodyHex,
+      thrusters,
       pos: new THREE.Vector3(cx, startY, cz),
       yaw: rotY,
       speed: 0,
@@ -1593,7 +1626,8 @@ export function buildWorld(
     });
   };
 
-  spawnCar('car_bridge', 'Interceptor Sedan', 12.5, 4.5, Math.PI * 0.5, 0x243b55, false); // Right near start for instant driving!
+  spawnCar('car_start', 'Trail Scout 4x4', -22.5, 0, Math.PI * 0.5, 0x3b4d3e, true); // Right beside Level 1 trail spawn!
+  spawnCar('car_bridge', 'Interceptor Sedan', 12.5, 4.5, Math.PI * 0.5, 0x243b55, false); // Right near Level 2 / city start!
   spawnCar('car_ave', 'City Patrol Sedan', 14.5, -18, 0, 0x243447, false);
   spawnCar('car_suv_south', 'Tactical SUV', 21.5, 22, Math.PI, 0x3a3e42, true);
   spawnCar('car_syndicate', 'Syndicate SUV', 63.2, -14, Math.PI * 0.96, 0x181b1f, true);

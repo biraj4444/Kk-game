@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Bomb,
   Car,
   Coins,
@@ -12,6 +14,7 @@ import {
   Moon,
   Package,
   Pause,
+  Plane,
   RotateCw,
   Send,
   Shield,
@@ -64,8 +67,12 @@ interface GameHudProps {
   onVehicleGas: (active: boolean) => void;
   onVehicleBrake: (active: boolean) => void;
   onVehicleHandbrake: (active: boolean) => void;
+  onVehicleSteer?: (dir: -1 | 0 | 1) => void;
   onVehicleHorn: () => void;
   onExitVehicle: () => void;
+  onToggleVehicleFly?: () => void;
+  onVehicleClimb?: (active: boolean) => void;
+  onVehicleDescend?: (active: boolean) => void;
   coopInfo?: HudCoopInfo;
   onJoinCoopRoom?: (room: string, playerName: string) => void;
   onSendCoopChat?: (text: string, kind?: 'chat' | 'ping') => void;
@@ -93,8 +100,12 @@ export const GameHud: React.FC<GameHudProps> = ({
   onVehicleGas,
   onVehicleBrake,
   onVehicleHandbrake,
+  onVehicleSteer,
   onVehicleHorn,
   onExitVehicle,
+  onToggleVehicleFly,
+  onVehicleClimb,
+  onVehicleDescend,
   coopInfo,
   onJoinCoopRoom,
   onSendCoopChat,
@@ -750,8 +761,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* Transient Mission Banner */}
-      {hud.bannerText && (
+      {/* Transient Mission Banner (hidden while driving so front view stays clear) */}
+      {hud.bannerText && !hud.inVehicle && (
         <div className="pointer-events-none fixed left-1/2 top-24 -translate-x-1/2">
           <div
             className="rounded-lg border border-amber-400/35 px-4 py-2 text-center text-xs font-semibold text-amber-200"
@@ -762,36 +773,106 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* Contextual Interact / Takedown Prompt */}
+      {/* Contextual Tappable Interact / Drive / Takedown Prompt */}
       {hud.promptText && (
-        <div className="pointer-events-none fixed bottom-28 left-1/2 -translate-x-1/2">
-          <div
-            className="rounded-md border border-white/20 px-3.5 py-1.5 text-xs font-semibold text-white"
-            style={{ background: 'rgba(10, 14, 18, 0.82)' }}
+        <div className="pointer-events-auto fixed bottom-28 left-1/2 -translate-x-1/2">
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onInteractOrMelee}
+            className={`flex items-center gap-1.5 rounded-lg border px-4 py-1.5 text-xs font-bold shadow-lg active:scale-95 ${
+              hud.promptText.includes('Drive')
+                ? 'border-sky-300/80 bg-sky-600/90 text-[#04121b]'
+                : hud.promptText.includes('Exit')
+                  ? 'border-amber-300/75 bg-[#2a1812]/90 text-amber-200'
+                  : hud.promptText.includes('Collect')
+                    ? 'border-emerald-300/80 bg-emerald-600/90 text-[#041309]'
+                    : 'border-white/25 bg-[#0a0e12]/88 text-white'
+            }`}
           >
-            {hud.promptText}
-          </div>
+            {hud.promptText.includes('Drive') && <Car className="h-3.5 w-3.5" />}
+            <span>{hud.promptText}</span>
+          </button>
         </div>
       )}
 
-      {/* BOTTOM LEFT: Freehand Circle-Shaped Joystick */}
-      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-[max(1rem,env(safe-area-inset-left))] flex flex-col items-center gap-1.5 [@media(max-height:500px)]:bottom-3">
-        <FreehandJoystick onChange={onJoystick} />
+      {/* BOTTOM LEFT: Freehand Joystick (+ dedicated Left/Right steering buttons when driving!) */}
+      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-[max(1rem,env(safe-area-inset-left))] flex items-end gap-2 [@media(max-height:500px)]:bottom-3">
+        {hud.inVehicle ? (
+          <div className="pointer-events-auto flex items-center gap-2">
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                onVehicleSteer?.(-1);
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                onVehicleSteer?.(0);
+              }}
+              onPointerCancel={() => onVehicleSteer?.(0)}
+              aria-label="Steer left"
+              className="flex h-16 w-16 items-center justify-center rounded-xl border-2 border-sky-300/70 bg-[#0b1620]/85 text-2xl font-extrabold text-sky-200 shadow-lg active:scale-95 active:bg-sky-500/40 sm:h-[72px] sm:w-[72px]"
+            >
+              ◀
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                onVehicleSteer?.(1);
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                onVehicleSteer?.(0);
+              }}
+              onPointerCancel={() => onVehicleSteer?.(0)}
+              aria-label="Steer right"
+              className="flex h-16 w-16 items-center justify-center rounded-xl border-2 border-sky-300/70 bg-[#0b1620]/85 text-2xl font-extrabold text-sky-200 shadow-lg active:scale-95 active:bg-sky-500/40 sm:h-[72px] sm:w-[72px]"
+            >
+              ▶
+            </button>
+            <div className="hidden sm:block">
+              <FreehandJoystick onChange={onJoystick} mode="drive" />
+            </div>
+          </div>
+        ) : (
+          <FreehandJoystick onChange={onJoystick} mode="move" />
+        )}
       </div>
 
       {/* BOTTOM CENTER: Weapon Arsenal (on foot) OR Speedometer Pill (in vehicle) */}
       {hud.inVehicle ? (
         <div
-          className="pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-sky-400/40 px-4 py-1.5 [@media(max-height:500px)]:bottom-3"
-          style={{ background: 'rgba(10, 14, 18, 0.82)' }}
+          className={`pointer-events-none fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-lg border px-4 py-1.5 [@media(max-height:500px)]:bottom-3 ${
+            hud.vehicleFlying ? 'border-cyan-400/75 shadow-lg shadow-cyan-500/20' : 'border-sky-400/40'
+          }`}
+          style={{ background: hud.vehicleFlying ? 'rgba(6, 20, 30, 0.88)' : 'rgba(10, 14, 18, 0.82)' }}
         >
-          <Car className="h-4 w-4 shrink-0 text-sky-400" />
+          {hud.vehicleFlying ? (
+            <Plane className="h-4 w-4 shrink-0 text-cyan-300" />
+          ) : (
+            <Car className="h-4 w-4 shrink-0 text-sky-400" />
+          )}
           <div className="flex items-baseline gap-1">
             <span className="font-mono-num text-2xl font-extrabold leading-none text-white">
               {hud.vehicleSpeedKmh}
             </span>
             <span className="text-[10px] font-bold tracking-wider text-sky-300">KM/H</span>
           </div>
+          {hud.vehicleFlying && (
+            <>
+              <span className="h-4 w-px bg-cyan-400/30" />
+              <div className="flex items-baseline gap-1">
+                <span className="text-[9px] font-bold uppercase tracking-wider text-cyan-300">ALT</span>
+                <span className="font-mono-num text-base font-extrabold leading-none text-cyan-200">
+                  {hud.vehicleAltitude ?? 0}m
+                </span>
+              </div>
+            </>
+          )}
           <span className="h-4 w-px bg-white/15" />
           <span className="max-w-[140px] truncate text-xs font-semibold text-slate-200">
             {hud.vehicleName ?? 'Vehicle'}
@@ -851,23 +932,83 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onPointerDown={(e) => {
-              e.stopPropagation();
-              e.currentTarget.setPointerCapture(e.pointerId);
-              onVehicleHandbrake(true);
-            }}
-            onPointerUp={(e) => {
-              e.stopPropagation();
-              onVehicleHandbrake(false);
-            }}
-            onPointerCancel={() => onVehicleHandbrake(false)}
-            aria-label="Handbrake drift"
-            className="flex h-12 w-12 items-center justify-center rounded-full border border-sky-400/65 bg-sky-950/80 text-[10px] font-extrabold text-sky-200 active:scale-95 active:bg-sky-500/40 sm:h-14 sm:w-14"
-          >
-            DRIFT
-          </button>
+          <div className="flex flex-col gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={onToggleVehicleFly}
+              aria-label={hud.vehicleFlying ? 'Disable fly mode' : 'Enable fly mode'}
+              title="Toggle Fly Mode (B)"
+              className={`flex h-11 w-11 flex-col items-center justify-center rounded-full border-2 text-[9px] font-extrabold tracking-wide transition-colors active:scale-95 sm:h-12 sm:w-12 ${
+                hud.vehicleFlying
+                  ? 'border-cyan-300 bg-cyan-500/90 text-[#04141c] shadow-lg shadow-cyan-400/35'
+                  : 'border-cyan-400/60 bg-cyan-950/85 text-cyan-200 hover:bg-cyan-900/80'
+              }`}
+            >
+              <Plane className="h-4 w-4" />
+              <span className="leading-none">{hud.vehicleFlying ? 'LAND' : 'FLY'}</span>
+            </button>
+          </div>
+
+          {hud.vehicleFlying ? (
+            <div className="flex flex-col gap-1.5">
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  onVehicleClimb?.(true);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  onVehicleClimb?.(false);
+                }}
+                onPointerCancel={() => onVehicleClimb?.(false)}
+                aria-label="Fly higher"
+                title="Climb (Space)"
+                className="flex h-10 w-12 items-center justify-center gap-0.5 rounded-lg border border-cyan-300/80 bg-cyan-600/80 text-[10px] font-extrabold text-[#04131a] active:scale-95 active:bg-cyan-400 sm:h-11 sm:w-14"
+              >
+                <ArrowUp className="h-3.5 w-3.5" />
+                UP
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                  onVehicleDescend?.(true);
+                }}
+                onPointerUp={(e) => {
+                  e.stopPropagation();
+                  onVehicleDescend?.(false);
+                }}
+                onPointerCancel={() => onVehicleDescend?.(false)}
+                aria-label="Fly lower"
+                title="Descend (Shift)"
+                className="flex h-10 w-12 items-center justify-center gap-0.5 rounded-lg border border-sky-300/70 bg-sky-950/85 text-[10px] font-extrabold text-sky-200 active:scale-95 active:bg-sky-500/40 sm:h-11 sm:w-14"
+              >
+                <ArrowDown className="h-3.5 w-3.5" />
+                DN
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                onVehicleHandbrake(true);
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                onVehicleHandbrake(false);
+              }}
+              onPointerCancel={() => onVehicleHandbrake(false)}
+              aria-label="Handbrake drift"
+              className="flex h-12 w-12 items-center justify-center rounded-full border border-sky-400/65 bg-sky-950/80 text-[10px] font-extrabold text-sky-200 active:scale-95 active:bg-sky-500/40 sm:h-14 sm:w-14"
+            >
+              DRIFT
+            </button>
+          )}
 
           <button
             type="button"
@@ -1004,10 +1145,29 @@ export const GameHud: React.FC<GameHudProps> = ({
               <button
                 type="button"
                 onClick={onInteractOrMelee}
-                aria-label="Attack or interact"
-                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-[#0c1218]/78 text-[10px] font-bold text-slate-200 active:bg-amber-500/30 sm:h-11 sm:w-11"
+                aria-label={hud.promptText?.includes('Drive') ? 'Drive vehicle' : 'Attack or interact'}
+                className={`flex h-10 w-10 flex-col items-center justify-center rounded-full border text-[9px] font-bold transition-colors sm:h-11 sm:w-11 ${
+                  hud.promptText?.includes('Drive')
+                    ? 'border-sky-300 bg-sky-500/85 text-[#04121b]'
+                    : hud.promptText?.includes('Collect')
+                      ? 'border-emerald-300 bg-emerald-500/85 text-[#041309]'
+                      : hud.promptText?.includes('Door')
+                        ? 'border-amber-300 bg-amber-500/35 text-amber-100'
+                        : 'border-white/20 bg-[#0c1218]/78 text-slate-200 active:bg-amber-500/30'
+                }`}
               >
-                HIT
+                {hud.promptText?.includes('Drive') ? (
+                  <>
+                    <Car className="h-3.5 w-3.5" />
+                    <span className="leading-none">CAR</span>
+                  </>
+                ) : hud.promptText?.includes('Collect') ? (
+                  'GET'
+                ) : hud.promptText?.includes('Door') ? (
+                  'DOOR'
+                ) : (
+                  'HIT'
+                )}
               </button>
             </div>
 

@@ -2,7 +2,15 @@ export type GameMode = 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
 
 export type CharacterGender = 'man' | 'woman';
 
-export type DressCodeId = 'tactical' | 'urban' | 'ranger' | 'formal';
+export type DressCodeId =
+  | 'tactical'
+  | 'urban'
+  | 'ranger'
+  | 'formal'
+  | 'cyber'
+  | 'crimson'
+  | 'arctic'
+  | 'desert';
 
 export type WeaponId = 'pistol' | 'rifle' | 'shotgun' | 'sniper';
 
@@ -98,6 +106,78 @@ export const DRESS_CODES: Record<DressCodeId, DressCodeSpec> = {
     hasPack: false,
     hasScarf: false,
   },
+  cyber: {
+    id: 'cyber',
+    label: 'Neon Cyber',
+    description: 'Stealth tech shell & cyan accents',
+    swatch: '#06b6d4',
+    jacketColor: 0x111827,
+    shirtColor: 0x0891b2,
+    pantsColor: 0x0f172a,
+    bootsColor: 0x050911,
+    accentColor: 0x22d3ee,
+    vestColor: 0x162233,
+    jacketRoughness: 0.34,
+    pantsRoughness: 0.48,
+    hasVest: true,
+    hasCoatTail: false,
+    hasPack: true,
+    hasScarf: false,
+  },
+  crimson: {
+    id: 'crimson',
+    label: 'Crimson Spec',
+    description: 'Blood-red armor coat & gold trim',
+    swatch: '#b91c1c',
+    jacketColor: 0x7f1d1d,
+    shirtColor: 0x171416,
+    pantsColor: 0x1c191c,
+    bootsColor: 0x0e0b0d,
+    accentColor: 0xf59e0b,
+    vestColor: 0x271519,
+    jacketRoughness: 0.5,
+    pantsRoughness: 0.72,
+    hasVest: true,
+    hasCoatTail: true,
+    hasPack: false,
+    hasScarf: false,
+  },
+  arctic: {
+    id: 'arctic',
+    label: 'Arctic Ghost',
+    description: 'Snow-white parka & ice trim',
+    swatch: '#e2e8f0',
+    jacketColor: 0xdbe3ec,
+    shirtColor: 0x475569,
+    pantsColor: 0x9aa9b8,
+    bootsColor: 0x1e293b,
+    accentColor: 0x38bdf8,
+    vestColor: 0x64748b,
+    jacketRoughness: 0.76,
+    pantsRoughness: 0.82,
+    hasVest: true,
+    hasCoatTail: false,
+    hasPack: true,
+    hasScarf: true,
+  },
+  desert: {
+    id: 'desert',
+    label: 'Desert Mirage',
+    description: 'Sand-tan field jacket & bronze vest',
+    swatch: '#c29b61',
+    jacketColor: 0xb08d57,
+    shirtColor: 0x5f513b,
+    pantsColor: 0x786246,
+    bootsColor: 0x3a2b1c,
+    accentColor: 0xd97706,
+    vestColor: 0x524833,
+    jacketRoughness: 0.88,
+    pantsRoughness: 0.9,
+    hasVest: true,
+    hasCoatTail: false,
+    hasPack: true,
+    hasScarf: true,
+  },
 };
 
 export const DRESS_CODE_LIST: DressCodeSpec[] = [
@@ -105,7 +185,96 @@ export const DRESS_CODE_LIST: DressCodeSpec[] = [
   DRESS_CODES.urban,
   DRESS_CODES.ranger,
   DRESS_CODES.formal,
+  DRESS_CODES.cyber,
+  DRESS_CODES.crimson,
+  DRESS_CODES.arctic,
+  DRESS_CODES.desert,
 ];
+
+export type CarColorId =
+  | 'factory'
+  | 'midnight'
+  | 'crimson'
+  | 'cyan'
+  | 'stealth'
+  | 'toxic'
+  | 'gold'
+  | 'arctic';
+
+export interface CarColorSpec {
+  id: CarColorId;
+  label: string;
+  swatch: string;
+  hex: number | null; // null = keep each car's factory paint
+  metalness?: number;
+  roughness?: number;
+}
+
+export const CAR_COLOR_LIST: CarColorSpec[] = [
+  { id: 'factory', label: 'Factory', swatch: '#526275', hex: null },
+  { id: 'midnight', label: 'Midnight Blue', swatch: '#1d4ed8', hex: 0x1e40af, metalness: 0.88, roughness: 0.16 },
+  { id: 'crimson', label: 'Crimson Red', swatch: '#dc2626', hex: 0x991b1b, metalness: 0.84, roughness: 0.18 },
+  { id: 'cyan', label: 'Neon Cyan', swatch: '#06b6d4', hex: 0x0891b2, metalness: 0.82, roughness: 0.14 },
+  { id: 'stealth', label: 'Matte Black', swatch: '#171717', hex: 0x14171a, metalness: 0.45, roughness: 0.52 },
+  { id: 'toxic', label: 'Toxic Lime', swatch: '#65a30d', hex: 0x4d7c0f, metalness: 0.78, roughness: 0.2 },
+  { id: 'gold', label: 'Desert Gold', swatch: '#d97706', hex: 0xb45309, metalness: 0.92, roughness: 0.18 },
+  { id: 'arctic', label: 'Arctic White', swatch: '#e5e7eb', hex: 0xe2e8f0, metalness: 0.65, roughness: 0.2 },
+];
+
+export type GunSkinId =
+  | 'factory'
+  | 'gold'
+  | 'arctic'
+  | 'crimson'
+  | 'cyber'
+  | 'desert'
+  | 'emerald'
+  | 'chrome';
+
+export interface GunSkinSpec {
+  id: GunSkinId;
+  label: string;
+  swatch: string;
+  color: number | null; // null = default weapon metals
+  emissive?: number;
+  emissiveIntensity?: number;
+  metalness?: number;
+  roughness?: number;
+}
+
+export const GUN_SKIN_LIST: GunSkinSpec[] = [
+  { id: 'factory', label: 'Factory', swatch: '#475569', color: null },
+  { id: 'gold', label: 'Gold Luxe', swatch: '#eab308', color: 0xd9a429, metalness: 0.94, roughness: 0.2 },
+  { id: 'arctic', label: 'Arctic', swatch: '#cbd5e1', color: 0xcbd5e1, metalness: 0.45, roughness: 0.48 },
+  { id: 'crimson', label: 'Crimson', swatch: '#b91c1c', color: 0x991b1b, metalness: 0.72, roughness: 0.28 },
+  { id: 'cyber', label: 'Cyber Neon', swatch: '#06b6d4', color: 0x164e63, emissive: 0x06b6d4, emissiveIntensity: 0.45, metalness: 0.8, roughness: 0.22 },
+  { id: 'desert', label: 'Desert Tan', swatch: '#a8895f', color: 0xa8895f, metalness: 0.3, roughness: 0.78 },
+  { id: 'emerald', label: 'Emerald Ops', swatch: '#059669', color: 0x065f46, metalness: 0.76, roughness: 0.28 },
+  { id: 'chrome', label: 'Obsidian Chrome', swatch: '#64748b', color: 0x94a3b8, metalness: 0.98, roughness: 0.12 },
+];
+
+const STYLE_KEY = 'hidden_underworld_style_v1';
+
+export function loadStylePrefs(): { carColor: CarColorId; gunSkin: GunSkinId } {
+  try {
+    const raw = localStorage.getItem(STYLE_KEY);
+    if (!raw) return { carColor: 'factory', gunSkin: 'factory' };
+    const p = JSON.parse(raw) as Partial<{ carColor: CarColorId; gunSkin: GunSkinId }>;
+    const validCar = CAR_COLOR_LIST.some((c) => c.id === p.carColor) ? p.carColor! : 'factory';
+    const validGun = GUN_SKIN_LIST.some((g) => g.id === p.gunSkin) ? p.gunSkin! : 'factory';
+    return { carColor: validCar, gunSkin: validGun };
+  } catch {
+    return { carColor: 'factory', gunSkin: 'factory' };
+  }
+}
+
+export function saveStylePrefs(prefs: { carColor: CarColorId; gunSkin: GunSkinId }): void {
+  try {
+    localStorage.setItem(STYLE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -362,6 +531,8 @@ export interface HudSnapshot {
   inVehicle: boolean;
   vehicleSpeedKmh: number;
   vehicleName: string | null;
+  vehicleFlying?: boolean;
+  vehicleAltitude?: number;
   isUnderground: boolean;
   activeAction?: ActionState;
   coopStatus?: 'connecting' | 'connected' | 'offline';

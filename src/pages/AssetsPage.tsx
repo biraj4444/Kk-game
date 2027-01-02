@@ -36,10 +36,14 @@ import {
   ACTION_STATE_LIST,
   ActionState,
   AnimationSettings,
+  CAR_COLOR_LIST,
+  CarColorId,
   CharacterGender,
   CustomModelRecord,
   DRESS_CODE_LIST,
   DressCodeId,
+  GUN_SKIN_LIST,
+  GunSkinId,
   ModelDiagnosticsSummary,
   SharedAnimPackRecord,
   WEAPON_ORDER,
@@ -57,6 +61,8 @@ interface UploadResult {
 interface AssetsPageProps {
   gender: CharacterGender;
   dressCode: DressCodeId;
+  carColor: CarColorId;
+  gunSkin: GunSkinId;
   timeOfDay: TimeOfDayPreset;
   customModels: CustomModelRecord[];
   activeHeroModelId: string | null;
@@ -64,6 +70,8 @@ interface AssetsPageProps {
   animPacks: SharedAnimPackRecord[];
   onGenderChange: (g: CharacterGender) => void;
   onDressChange: (d: DressCodeId) => void;
+  onCarColorChange: (c: CarColorId) => void;
+  onGunSkinChange: (s: GunSkinId) => void;
   onUploadHeroModel: (files: File[], options?: { replaceActive?: boolean }) => Promise<UploadResult>;
   onSelectHeroModel: (id: string | null) => Promise<void>;
   onDeleteHeroModel: (id: string) => Promise<void>;
@@ -124,6 +132,8 @@ function CopyCodeBlock({ title, code }: { title: string; code: string }) {
 export const AssetsPage: React.FC<AssetsPageProps> = ({
   gender,
   dressCode,
+  carColor,
+  gunSkin,
   timeOfDay,
   customModels,
   activeHeroModelId,
@@ -131,6 +141,8 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
   animPacks,
   onGenderChange,
   onDressChange,
+  onCarColorChange,
+  onGunSkinChange,
   onUploadHeroModel,
   onSelectHeroModel,
   onDeleteHeroModel,
@@ -980,10 +992,70 @@ export const AssetsPage: React.FC<AssetsPageProps> = ({
                       : 'border-white/10 text-slate-300 hover:border-white/25'
                   }`}
                 >
-                  <span className="h-3 w-3 rounded-full" style={{ backgroundColor: dc.swatch }} />
-                  {dc.label}
+                  <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: dc.swatch }} />
+                  <span className="truncate">{dc.label}</span>
                 </button>
               ))}
+            </div>
+
+            <div className="space-y-3 border-t border-white/10 pt-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                  <span>Car Paint Colour</span>
+                  <span className="text-sky-300">
+                    {CAR_COLOR_LIST.find((c) => c.id === carColor)?.label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  {CAR_COLOR_LIST.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        onCarColorChange(c.id);
+                        setPreviewSubject('vehicle');
+                      }}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[10px] font-medium ${
+                        carColor === c.id
+                          ? 'border-sky-400/80 bg-sky-500/15 text-white'
+                          : 'border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <span className="h-3 w-3 shrink-0 rounded-full border border-white/20" style={{ backgroundColor: c.swatch }} />
+                      <span className="truncate">{c.label.split(' ')[0]}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
+                  <span>Weapon Skin</span>
+                  <span className="text-amber-300">
+                    {GUN_SKIN_LIST.find((g) => g.id === gunSkin)?.label}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                  {GUN_SKIN_LIST.map((g) => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => {
+                        onGunSkinChange(g.id);
+                        setPreviewSubject('hero');
+                      }}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-[10px] font-medium ${
+                        gunSkin === g.id
+                          ? 'border-amber-400/80 bg-amber-500/15 text-white'
+                          : 'border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <span className="h-3 w-3 shrink-0 rounded-full border border-white/20" style={{ backgroundColor: g.swatch }} />
+                      <span className="truncate">{g.label.split(' ')[0]}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         </section>

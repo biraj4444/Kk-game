@@ -2,9 +2,10 @@ import React, { useRef, useState } from 'react';
 
 interface FreehandJoystickProps {
   onChange: (x: number, y: number) => void;
+  mode?: 'move' | 'drive';
 }
 
-export const FreehandJoystick: React.FC<FreehandJoystickProps> = ({ onChange }) => {
+export const FreehandJoystick: React.FC<FreehandJoystickProps> = ({ onChange, mode = 'move' }) => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   const [knob, setKnob] = useState({ x: 0, y: 0, active: false, sprint: false });
@@ -79,17 +80,17 @@ export const FreehandJoystick: React.FC<FreehandJoystickProps> = ({ onChange }) 
         }}
       />
       {/* Directional ticks */}
-      <span className="pointer-events-none absolute top-1.5 text-[9px] font-semibold tracking-wider text-white/40">
-        N
+      <span className="pointer-events-none absolute top-1.5 text-[9px] font-semibold tracking-wider text-white/45">
+        {mode === 'drive' ? 'GAS' : 'N'}
       </span>
-      <span className="pointer-events-none absolute bottom-1.5 text-[9px] font-semibold tracking-wider text-white/25">
-        S
+      <span className="pointer-events-none absolute bottom-1.5 text-[9px] font-semibold tracking-wider text-white/30">
+        {mode === 'drive' ? 'REV' : 'S'}
       </span>
-      <span className="pointer-events-none absolute left-2 text-[9px] font-semibold tracking-wider text-white/25">
-        W
+      <span className="pointer-events-none absolute left-2 text-[9px] font-semibold tracking-wider text-white/35">
+        {mode === 'drive' ? '◀' : 'W'}
       </span>
-      <span className="pointer-events-none absolute right-2 text-[9px] font-semibold tracking-wider text-white/25">
-        E
+      <span className="pointer-events-none absolute right-2 text-[9px] font-semibold tracking-wider text-white/35">
+        {mode === 'drive' ? '▶' : 'E'}
       </span>
 
       {/* Movable freehand thumbstick knob */}
